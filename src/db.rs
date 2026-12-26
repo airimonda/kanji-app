@@ -107,6 +107,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         DROP TABLE IF EXISTS judged; -- a cache from an earlier version
         "#,
     )?;
+    crate::sync::prepare(&conn)?;
     Ok(conn)
 }
 

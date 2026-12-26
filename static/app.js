@@ -2140,6 +2140,29 @@
 
   // ------------------------------------------------------------------ settings
 
+  // Only in the Mac and iPhone apps, which set window.kanjiSync.
+  function syncPanel(v) {
+    const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.native;
+    if (!native) return '';
+    const phone = matchMedia('(pointer: coarse)').matches;
+    const status = h('p', { role: 'status' }, window.kanjiSync || '');
+    const update = () => (status.textContent = window.kanjiSync || '');
+    window.addEventListener('kanji-sync-status', update);
+    v.cleanups.push(() => window.removeEventListener('kanji-sync-status', update));
+    return h(
+      'section',
+      null,
+      h('h2', null, 'Sync'),
+      status,
+      h(
+        'div',
+        { class: 'row' },
+        phone ? h('button', { type: 'button', onclick: () => native.postMessage('sync') }, 'Sync now') : null,
+        h('button', { type: 'button', onclick: () => native.postMessage('pair') }, phone ? 'Pair with a Mac' : 'Pair an iPhone'),
+      ),
+    );
+  }
+
   function settingsScreen(v) {
     loadInto(
       v,
@@ -2187,7 +2210,7 @@
           save.disabled = false;
         });
         // The browser's own validation reports out-of-range numbers.
-        v.root.append(h('h1', null, 'Settings'), form);
+        v.root.append(h('h1', null, 'Settings'), form, syncPanel(v));
       },
     );
   }
@@ -2212,5 +2235,14 @@
     }
   });
   window.addEventListener('hashchange', route);
+  // The other device sent something new. Never pull a screen away from someone
+  // who is in a round or typing.
+  window.addEventListener('kanji-synced', () => {
+    const typing = document.activeElement && document.activeElement.matches('input, textarea, select');
+    if (typing || document.body.classList.contains('in-session') || jobs.size || (view && view.dirty && view.dirty())) return;
+    const at = window.scrollY;
+    route();
+    setTimeout(() => window.scrollTo(0, at), 150);
+  });
   route();
 })();

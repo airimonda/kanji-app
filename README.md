@@ -85,6 +85,25 @@ The database is `~/Library/Application Support/kanji-app/kanji.db`. Use `--db FI
 for another one. To restore a backup, stop the app, delete `kanji.db-wal` and
 `kanji.db-shm` if they exist, and copy the backup over `kanji.db`.
 
+## Mac and iPhone apps
+
+Two native apps with the same screens, which sync directly with each other on the same Wi-Fi. No
+cloud and no account. Needs Xcode, `brew install xcodegen rustup` and an Apple ID in Xcode (free is enough).
+
+1. Import the dictionaries (see Setup).
+2. `rustup toolchain install stable --target aarch64-apple-ios --target aarch64-apple-ios-sim`
+3. Put `DEVELOPMENT_TEAM = YOURTEAMID` in `native/Config/Local.xcconfig` (git ignores it). If Xcode
+   says the app identifiers are taken, change `io.github.airimonda.kanjisky` in `native/project.yml`
+   and `native/install.sh`.
+4. `native/install.sh`, or only `native/install.sh mac` or `native/install.sh iphone`.
+5. On the Mac choose Kanji Sky > Pair iPhone…, scan the code with the iPhone's Camera and tap the
+   link. Allow local network access on both, and incoming connections if the Mac's firewall asks.
+
+Reviews work offline on both. They merge when both apps are open on the same Wi-Fi: every review is
+kept, and for the same item the latest result counts. The Mac app keeps syncing with its window closed,
+until you quit it. With a free Apple account, run `native/install.sh iphone` again within 7 days;
+your progress stays on the phone.
+
 ## Claude (optional)
 
 If the [`claude` command](https://claude.com/claude-code) is installed and signed in, `kanji write`

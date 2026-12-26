@@ -68,8 +68,15 @@ impl Llm {
     }
 
     pub fn find() -> Option<Llm> {
-        let paths = std::env::var_os("PATH")?;
+        if cfg!(target_os = "ios") {
+            return None;
+        }
+        // An app that isn't started from a terminal has a short PATH.
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let usual = dirs::home_dir().map(|h| h.join(".local/bin"));
         std::env::split_paths(&paths)
+            .chain(usual)
+            .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()])
             .map(|dir| dir.join("claude"))
             .find(|p| p.is_file())
             .map(Llm::new)

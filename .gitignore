@@ -8,3 +8,6 @@ kradzip*
 wanikani-export*/
 data/
 .DS_Store
+native/build/
+native/KanjiSky.xcodeproj/
+native/Config/Local.xcconfig

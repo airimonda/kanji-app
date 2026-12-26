@@ -41,7 +41,7 @@ impl App {
         })
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // Changes are made in transactions, so the data is fine after a panic.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -399,7 +399,7 @@ async fn answer(State(app): Shared, Json(a): Json<Answer>) -> Api {
 
 fn claude(app: &App) -> Result<Llm, ApiError> {
     app.llm.clone().ok_or_else(|| {
-        let text = "this needs the claude command (Claude Code) on the Mac that runs the app";
+        let text = "your Mac writes this with Claude; it arrives with the next sync";
         ApiError(StatusCode::NOT_IMPLEMENTED, text.into())
     })
 }

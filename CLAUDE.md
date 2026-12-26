@@ -5,8 +5,8 @@ This is a handover for Claude Code. Read all of this file before changing code.
 ## Goal
 
 A personal-use review app for kanji and vocabulary, written in Rust. It is for
-one person (me), runs locally on my Mac, and should also work from my phone's
-browser on the same Wi-Fi. I'm leaving WaniKani, so the app has to import my
+one person (me), and runs as a native app on my Mac and my iPhone, which sync with each
+other over the same Wi-Fi. It also still runs in a browser (`kanji serve`). I'm leaving WaniKani, so the app has to import my
 WaniKani progress so every item keeps its stage and next review time. I'm
 studying for JLPT N3, and vocabulary is my weak spot.
 
@@ -61,9 +61,12 @@ Imported words and kanji without a dictionary meaning are left out of study (`SH
 | `src/game.rs` | XP, streak, badges, activity; derived from the review log, never stored. |
 | `src/wanikani.rs` | Export import. Progress made in this app wins over a re-import. |
 | `src/server.rs` | axum routes, access guard, settings, LAN key. |
+| `src/sync.rs` | Change times (triggers), merging and messages for syncing two devices. |
+| `src/ffi.rs` | C functions the Mac and iPhone apps call. |
+| `native/` | Swift shells for both apps (XcodeGen), `install.sh`, `make-seed.sh`. |
 | `src/srs.rs`, `src/kana.rs` | Stages, grading, answer checks; kana helpers, furigana. |
 | `static/` | Browser UI, embedded in the binary (rebuild after editing). |
-| `tests/` | `app.rs` (import + API), `dict_import.rs`, `romaji.test.mjs` and `stars.test.mjs` (node). |
+| `tests/` | `app.rs` (import + API), `dict_import.rs`, `romaji.test.mjs` and `stars.test.mjs` (node), `sync.rs` (two devices). |
 
 ## Suggested architecture
 
@@ -74,7 +77,7 @@ Imported words and kanji without a dictionary meaning are left out of study (`SH
   - `kanji serve [--port 7878] [--lan]`
   - optional later: `kanji export-wanikani` in Rust (ureq), same output as the Python script
 - Web UI: `axum` + `tokio`, plain HTML/CSS/JS embedded with `include_str!`, JSON API.
-  No Tauri, no JS build step. One `Mutex<rusqlite::Connection>` in app state is fine
+  No Tauri, no JS build step; the native apps show the same pages in a web view. One `Mutex<rusqlite::Connection>` in app state is fine
   for a single user.
 - `--lan` binds 0.0.0.0, prints `http://<lan-ip>:7878/?key=<random>`, and requires that
   key (query once, then a cookie). Without `--lan`, bind 127.0.0.1 only.
@@ -135,6 +138,23 @@ Don't commit these files. Add them to `.gitignore`.
 - Every draft is checked by code before it is saved: the item is in the sentence, read the right
   way, and every kanji has furigana. Bad drafts are tried again.
 - Never hold the database lock while Claude is working. Tests use a fake `claude` script.
+
+## Native apps and sync (`native/`, `src/sync.rs`)
+
+- Each app holds its own full database. The page talks to Rust through the `kanji://` scheme
+  (`ffi.rs` calls the axum router directly); nothing listens on a port for that.
+- The Mac app uses the same database as the `kanji` command. The iPhone starts from
+  `native/build/seed.db`, which has only the dictionaries.
+- Sync: the Mac listens (Bonjour `_kanjisky._tcp`), the iPhone dials. TLS with a secret shared by
+  pairing (QR code), kept in both keychains. No cloud, no account, no cost: the owner chose this.
+- Merge: per item, progress and edits apart, the newer one wins; every review is kept; deletes and
+  undos travel. The first time two devices meet, the higher stage wins. New columns on `item` must be
+  added to the lists at the top of `sync.rs`, and a changed message needs a new `VERSION`.
+- Claude only runs on the Mac; the texts reach the iPhone with the next sync.
+- Building for the iPhone needs the Rust from `rustup`; Homebrew's Rust can't. The Apple team is
+  in the untracked `native/Config/Local.xcconfig`. Never commit it.
+- A free Apple account's installs expire after 7 days: run `native/install.sh iphone` again.
+- Debug builds take `KANJI_DB`, `KANJI_TEST_CODE` and `KANJI_TEST_PORT` for tests on copies.
 
 ## WaniKani export format (from `export/export_wanikani.py`)
 

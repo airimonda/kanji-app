@@ -1,0 +1,79 @@
+name: KanjiSky
+options:
+  createIntermediateGroups: true
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.2"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_OBJC_BRIDGING_HEADER: Shared/kanji.h
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ARCHS: arm64
+targetTemplates:
+  App:
+    type: application
+    sources:
+      - Shared
+      - Assets.xcassets
+      - path: build/seed.db
+        buildPhase: resources
+        optional: true
+    preBuildScripts:
+      - name: Build the Rust core
+        script: '"$SRCROOT/build-rust.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/libkanji_app.a
+    settings:
+      base:
+        LIBRARY_SEARCH_PATHS: $(BUILT_PRODUCTS_DIR)
+        OTHER_LDFLAGS: -lkanji_app
+        PRODUCT_NAME: Kanji Sky
+        PRODUCT_MODULE_NAME: KanjiSky
+        INFOPLIST_KEY_CFBundleDisplayName: Kanji Sky
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Kanji Sky syncs your study progress directly between your Mac and your iPhone.
+targets:
+  KanjiMac:
+    templates: [App]
+    platform: macOS
+    sources: [Mac]
+    info:
+      path: build/Mac-Info.plist
+      properties: &info
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSBonjourServices: [_kanjisky._tcp]
+        LSApplicationCategoryType: public.app-category.education
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.airimonda.kanjisky.mac
+  KanjiPhone:
+    templates: [App]
+    platform: iOS
+    sources: [Phone]
+    info:
+      path: build/Phone-Info.plist
+      properties:
+        <<: *info
+        UILaunchScreen:
+          UIColorName: Night
+        UIBackgroundModes: []
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: pair
+            CFBundleURLSchemes: [kanjisky]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.airimonda.kanjisky
+        TARGETED_DEVICE_FAMILY: "1,2"
