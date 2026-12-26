@@ -1,0 +1,178 @@
+# kanji-app: personal kanji and vocabulary SRS (Rust)
+
+This is a handover for Claude Code. Read all of this file before changing code.
+
+## Goal
+
+A personal-use review app for kanji and vocabulary, written in Rust. It is for
+one person (me), runs locally on my Mac, and should also work from my phone's
+browser on the same Wi-Fi. I'm leaving WaniKani, so the app has to import my
+WaniKani progress so every item keeps its stage and next review time. I'm
+studying for JLPT N3, and vocabulary is my weak spot.
+
+## Hard limits (do not break these)
+
+- This is an original app, not a WaniKani clone. Never copy WaniKani's own
+  content: no meanings lists, mnemonics, hints, radical names, lesson text,
+  images, UI or branding. Never scrape wanikani.com.
+- Meanings and readings come from the EDRDG dictionaries (KANJIDIC2, JMdict,
+  KRADFILE). Mnemonics, component names and extra synonyms are mine: I type
+  them in the app, or they come from my own WaniKani study notes in the export.
+- Credit EDRDG in the README and the app footer: "This app uses the JMdict,
+  KANJIDIC2 and KRADFILE dictionary files. These files are the property of the
+  Electronic Dictionary Research and Development Group, and are used in
+  conformance with the Group's licence (CC BY-SA 4.0)." Link
+  https://www.edrdg.org/edrdg/licence.html
+- The WaniKani API token is never stored in the repo, the database or logs.
+- No subtitle/video reader. That idea was dropped.
+
+## State (2026-12-26)
+
+Milestones 1-7 are done, checked against the real dictionaries (219,569 words,
+13,108 kanji) and the real export (1,113 items). From milestone 8,
+`kanji backup` and the activity calendar exist; the Rust exporter is not started.
+Levels, XP and badges were added after the milestones. The owner plans to open-source
+this: never use WaniKani's level lists, colours or names for kinds of items.
+
+UI design: a level is a planted plot of manuscript squares, a stage is a kanji stamp
+(新 習 達 匠 悟 済). Stage colours mean stages only; no emoji. Check phone width and dark mode.
+
+| Path | Contents |
+| --- | --- |
+| `export/export_wanikani.py` | Python stdlib exporter for WaniKani progress. |
+| `src/main.rs` | CLI: import-dict, import-wanikani, add, add-kanji, serve, backup. |
+| `src/db.rs` | SQLite schema, `open()`, meta helpers. |
+| `src/dict.rs` | EDRDG importers, lookups and word search. |
+| `src/items.rs` | Study items: due, grade, undo, lessons, add, list, edit. |
+| `src/course.rs` | 72-level course built from the dictionaries; opening levels, unlocking words. |
+| `src/game.rs` | XP, streak, badges, activity; derived from the review log, never stored. |
+| `src/wanikani.rs` | Export import. Progress made in this app wins over a re-import. |
+| `src/server.rs` | axum routes, access guard, settings, LAN key. |
+| `src/srs.rs`, `src/kana.rs` | Stages, grading, answer checks; kana helpers, furigana. |
+| `static/` | Browser UI, embedded in the binary (rebuild after editing). |
+| `tests/` | `app.rs` (import + API), `dict_import.rs`, `romaji.test.mjs` (node). |
+
+## Suggested architecture
+
+- One crate, library + binary `kanji` with `clap` subcommands:
+  - `kanji import-dict --jmdict JMdict_e.gz --kanjidic kanjidic2.xml.gz --krad kradfile --krad kradfile2`
+  - `kanji import-wanikani <export-folder>`
+  - `kanji add <word>` (vocab from JMdict) and `kanji add-kanji <chars>`
+  - `kanji serve [--port 7878] [--lan]`
+  - optional later: `kanji export-wanikani` in Rust (ureq), same output as the Python script
+- Web UI: `axum` + `tokio`, plain HTML/CSS/JS embedded with `include_str!`, JSON API.
+  No Tauri, no JS build step. One `Mutex<rusqlite::Connection>` in app state is fine
+  for a single user.
+- `--lan` binds 0.0.0.0, prints `http://<lan-ip>:7878/?key=<random>`, and requires that
+  key (query once, then a cookie). Without `--lan`, bind 127.0.0.1 only.
+- Times are unix seconds (i64) in the database; the UI shows local time (Asia/Tokyo).
+
+## Dictionary files (I download these; check edrdg.org for current links)
+
+- JMdict, English only: `JMdict_e.gz` from https://www.edrdg.org/jmdict/edict_doc.html
+- KANJIDIC2: `kanjidic2.xml.gz` from https://www.edrdg.org/wiki/index.php/KANJIDIC_Project
+- KRADFILE: `kradzip.zip` from https://www.edrdg.org/krad/kradinf.html (unzip; `kradfile` and
+  `kradfile2` are EUC-JP, which `dict.rs` already decodes)
+
+Don't commit these files. Add them to `.gitignore`.
+
+## Data model (already in `src/db.rs`)
+
+- `jm_entry(seq, prio, json)`, `jm_form(form, seq, kana)`: JMdict. `prio` is a score from
+  ke_pri/re_pri tags (news1/ichi1/spec1 = 3, gai1 = 2, *2 tags = 1).
+- `kanji_dict(literal, grade, jlpt, freq, strokes, json)`: KANJIDIC2, json `{on, kun, nanori, meanings}`.
+  Note: KANJIDIC2's `jlpt` is the old 1-4 scale, not N1-N5.
+- `krad(kanji, components)`: space-separated components.
+- `item`: my study items. `kind` is `component | kanji | vocab`. `meanings` and `readings`
+  are JSON arrays of accepted answers. `mnemonic`, `note`, `context` are mine.
+  `stage`, `available_at`, `unlocked_at`, `started_at`, `passed_at`, `burned_at`,
+  right/wrong counters, `wk_subject_id` (unique), `source` (`wanikani | manual`).
+  Unique on `(kind, characters, reading)` when characters isn't empty (image-only
+  radicals have no characters, so they rely on `wk_subject_id`).
+- `review_log`: one row per finished review (wrong counts, from/to stage).
+- `meta`: key/value, for the WaniKani level at export time and level history JSON.
+
+## SRS rules (already in `src/srs.rs`)
+
+- Stages 0-9, same numbers as WaniKani so imports line up: 0 lesson, 1-4 apprentice,
+  5-6 guru, 7 master, 8 enlightened, 9 burned.
+- Intervals after reaching a stage: 1: 4h, 2: 8h, 3: 1d, 4: 2d, 5: 1w, 6: 2w, 7: 30d, 8: 120d.
+  Round the next review down to the hour.
+- Grading: no wrong answers moves up one stage. Otherwise drop `ceil(wrong/2)` stages,
+  doubled at stage 5 and above, never below 1.
+- Meaning check: normalised, small typos are "close" (shake the box, don't mark wrong).
+  Reading check: exact in hiragana (katakana normalised).
+- Vocab and kanji ask meaning and reading; components ask meaning only. An item with no
+  accepted answers (for example an imported radical I haven't named yet) is self-graded:
+  show it, reveal, then I press "knew it" or "didn't".
+
+## WaniKani export format (from `export/export_wanikani.py`)
+
+One folder with:
+- `manifest.json`: `{format: "kanji-app-wanikani-export", version: 1, exported_at, wanikani_level, counts}`
+- `user.json`: `{level, started_at, current_vacation_started_at, subscription}`
+- `assignments.json`: raw API objects. Use `data.subject_id, subject_type, srs_stage,
+  available_at, unlocked_at, started_at, passed_at, burned_at, hidden`. `subject_type` can be
+  `radical, kanji, vocabulary, kana_vocabulary`.
+- `review_statistics.json`: raw. `data.subject_id, meaning_correct, meaning_incorrect,
+  reading_correct, reading_incorrect`.
+- `study_materials.json`: raw, my own data. `data.subject_id, meaning_note, reading_note, meaning_synonyms`.
+- `level_progressions.json`, `resets.json`, `spaced_repetition_systems.json`: raw, keep for history.
+- `subjects.json`: slim list `{id, object, level, characters, hidden_at, readings?, component_subject_ids?, image_only?}`.
+  `readings` items are `{reading, type, primary, accepted}`. No meanings or mnemonics on purpose.
+
+## Import mapping (`kanji import-wanikani`)
+
+For each assignment that isn't hidden:
+1. Look up the subject by id. `radical` -> `component`, `kanji` -> `kanji`,
+   `vocabulary` / `kana_vocabulary` -> `vocab`.
+2. `characters` from the subject (empty for image-only radicals). `reading` for vocab is the
+   primary reading.
+3. Accepted readings: the subject's accepted readings plus, for kanji,
+   `KanjiInfo::accepted_readings()`. Accepted meanings: KANJIDIC2 meanings (kanji) or
+   `Entry::meanings(3)` from `best_entry(characters, primary reading)` (vocab), plus my
+   `meaning_synonyms`. Components get only my synonyms.
+4. `note` = my meaning_note and reading_note.
+5. Stage and times copied as they are. Not started (`started_at` null) -> stage 0, in lessons.
+   Burned -> stage 9, `available_at` null.
+6. Upsert by `wk_subject_id`; if an item with the same `(kind, characters, reading)` exists,
+   merge into it. Running the import twice must not create duplicates.
+7. Copy review_statistics counters. Store level_progressions and the WaniKani level in `meta`.
+8. Print a summary: items per kind, per stage group, reviews due now, anything unmatched
+   in the dictionaries.
+
+## Screens
+
+- Home: reviews due now, lessons waiting, a 24-hour forecast of upcoming reviews, counts
+  per stage group, WaniKani level at import.
+- Lessons: batches of 5, show item, meanings, readings (vocab with furigana via `align_ruby`),
+  components from KRADFILE, my mnemonic and note (editable), then a short quiz; finishing
+  moves items to stage 1.
+- Reviews: random order, meaning and reading asked separately, romaji typed in the reading box
+  turns into hiragana as I type (write a small converter: n/nn, double consonants, ya/yu/yo
+  combinations, `-` -> ー). Show right/close/wrong, let me add a synonym on a wrong answer, undo
+  the last answer. Grade when both parts of an item are done.
+- Items: search by characters, reading or meaning; filter by kind and stage; edit meanings,
+  mnemonic, note; delete.
+- Add: search JMdict for a word, pick the entry, add it as vocab with an optional example
+  sentence; offer to add its kanji (and their components) as lessons too.
+- Settings: lesson batch size, daily lesson limit.
+
+## Milestones (do them in order, with tests at each step)
+
+1. CLI skeleton with clap; `import-dict` on the real files. Check counts (about 200k JMdict
+   entries, 13k kanji) and that 食べる, 日本語 and 一 look right.
+2. `import-wanikani` against my real export folder; idempotent; summary printed.
+3. Review API (`/api/summary`, `/api/reviews`, `/api/answer`, `/api/grade`) with tests for
+   grading and stage times.
+4. Web UI for home and reviews, with the romaji converter.
+5. Lessons and the items screen.
+6. Add-a-word from JMdict, plus kanji/components as lessons.
+7. `--lan` mode with the key, then README with setup and the EDRDG credit.
+8. Optional: Rust exporter, backup/restore of the database, review heatmap.
+
+## Conventions
+
+- `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` before each commit.
+- Errors: `anyhow` in the binary, clear messages for missing dictionary files.
+- Keep the database the single source of truth; the export folder is read-only input.

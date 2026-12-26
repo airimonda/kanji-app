@@ -1,0 +1,117 @@
+//! SQLite storage.
+
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::{Path, PathBuf};
+
+pub fn default_path() -> PathBuf {
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    base.join("kanji-app").join("kanji.db")
+}
+
+pub fn open(path: &Path) -> Result<Connection> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        r#"
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+        -- JMdict (EDRDG). json = {k:[..], r:[{t,restr,nokanji}], s:[{pos,gloss,misc}]}
+        CREATE TABLE IF NOT EXISTS jm_entry (
+            seq  INTEGER PRIMARY KEY,
+            prio INTEGER NOT NULL DEFAULT 0,
+            json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jm_form (
+            form TEXT NOT NULL,
+            seq  INTEGER NOT NULL,
+            kana INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS jm_form_idx ON jm_form(form);
+
+        -- KANJIDIC2 (EDRDG). json = {on,kun,nanori,meanings}
+        CREATE TABLE IF NOT EXISTS kanji_dict (
+            literal TEXT PRIMARY KEY,
+            grade   INTEGER,
+            jlpt    INTEGER,
+            freq    INTEGER,
+            strokes INTEGER,
+            json    TEXT NOT NULL
+        );
+
+        -- KRADFILE (EDRDG): kanji -> components, space separated
+        CREATE TABLE IF NOT EXISTS krad (
+            kanji      TEXT PRIMARY KEY,
+            components TEXT NOT NULL
+        );
+
+        -- Your study items.
+        CREATE TABLE IF NOT EXISTS item (
+            id           INTEGER PRIMARY KEY,
+            kind         TEXT NOT NULL CHECK (kind IN ('component','kanji','vocab')),
+            characters   TEXT NOT NULL DEFAULT '',
+            reading      TEXT NOT NULL DEFAULT '',
+            meanings     TEXT NOT NULL DEFAULT '[]',
+            readings     TEXT NOT NULL DEFAULT '[]',
+            mnemonic     TEXT NOT NULL DEFAULT '',
+            note         TEXT NOT NULL DEFAULT '',
+            context      TEXT NOT NULL DEFAULT '',
+            level        INTEGER,
+            stage        INTEGER NOT NULL DEFAULT 0,
+            available_at INTEGER,
+            unlocked_at  INTEGER,
+            started_at   INTEGER,
+            passed_at    INTEGER,
+            burned_at    INTEGER,
+            meaning_correct   INTEGER NOT NULL DEFAULT 0,
+            meaning_incorrect INTEGER NOT NULL DEFAULT 0,
+            reading_correct   INTEGER NOT NULL DEFAULT 0,
+            reading_incorrect INTEGER NOT NULL DEFAULT 0,
+            wk_subject_id INTEGER UNIQUE,
+            source       TEXT NOT NULL DEFAULT 'manual',
+            created_at   INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS item_key
+            ON item(kind, characters, reading) WHERE characters <> '';
+        CREATE INDEX IF NOT EXISTS item_due ON item(stage, available_at);
+
+        CREATE TABLE IF NOT EXISTS review_log (
+            id            INTEGER PRIMARY KEY,
+            item_id       INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+            at            INTEGER NOT NULL,
+            meaning_wrong INTEGER NOT NULL,
+            reading_wrong INTEGER NOT NULL,
+            from_stage    INTEGER NOT NULL,
+            to_stage      INTEGER NOT NULL,
+            -- JSON snapshot of the item's progress before the review, for undo
+            prev          TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE INDEX IF NOT EXISTS review_log_item ON review_log(item_id);
+        "#,
+    )?;
+    Ok(conn)
+}
+
+pub fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?)
+}
+
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}

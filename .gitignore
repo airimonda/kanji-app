@@ -1,0 +1,10 @@
+target/
+*.db
+*.db-*
+JMdict*
+kanjidic2*
+krad*
+kradzip*
+wanikani-export*/
+data/
+.DS_Store

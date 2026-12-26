@@ -1,0 +1,2033 @@
+// Kanji study app, browser side. All data goes into the DOM as text nodes.
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- quiz queue
+
+  // One card per (item, part). `state` is plain data so that undo can copy it;
+  // the items themselves live outside it, so edits are never rolled back.
+  function createQuiz(items, options) {
+    const rng = (options && options.rng) || Math.random;
+    const size = (options && options.window) || 10;
+    const data = new Map(items.map((item) => [item.id, item]));
+    let state = {
+      pending: items.map((item) => item.id),
+      active: {}, // id -> { meaning: {done, wrong}, reading: {done, wrong} }
+      queue: [], // [{ id, part }], the first one is on screen
+      finished: 0,
+      clean: 0,
+    };
+
+    const int = (n) => Math.floor(rng() * n);
+
+    // Keep about `size` unfinished items in play, so both parts of an item
+    // come up fairly close together.
+    function fill() {
+      while (Object.keys(state.active).length < size && state.pending.length) {
+        const id = state.pending.shift();
+        const parts = data.get(id).parts || [];
+        if (!parts.length) continue; // nothing to ask
+        state.active[id] = {};
+        for (const { part } of parts) {
+          state.active[id][part] = { done: false, wrong: 0 };
+          state.queue.splice(int(state.queue.length + 1), 0, { id, part });
+        }
+      }
+    }
+
+    function current() {
+      const card = state.queue[0];
+      if (!card) return null;
+      const item = data.get(card.id);
+      const info = (item.parts || []).find((p) => p.part === card.part);
+      return { id: card.id, part: card.part, item, selfGraded: Boolean(info && info.self_graded) };
+    }
+
+    // Returns { complete } where `complete` is set when this finished an item.
+    function answer(correct) {
+      const card = state.queue.shift();
+      const parts = state.active[card.id];
+      if (!correct) {
+        parts[card.part].wrong += 1;
+        state.queue.splice(Math.min(state.queue.length, 3 + int(3)), 0, card);
+        return { complete: null };
+      }
+      parts[card.part].done = true;
+      if (!Object.values(parts).every((p) => p.done)) return { complete: null };
+
+      const complete = {
+        id: card.id,
+        meaning_wrong: parts.meaning ? parts.meaning.wrong : 0,
+        reading_wrong: parts.reading ? parts.reading.wrong : 0,
+      };
+      delete state.active[card.id];
+      state.finished += 1;
+      if (!complete.meaning_wrong && !complete.reading_wrong) state.clean += 1;
+      fill();
+      return { complete };
+    }
+
+    function drop(id) {
+      delete state.active[id];
+      state.queue = state.queue.filter((card) => card.id !== id);
+      fill();
+    }
+
+    fill();
+    return {
+      current,
+      answer,
+      drop,
+      snapshot: () => JSON.parse(JSON.stringify(state)),
+      restore: (saved) => {
+        state = JSON.parse(JSON.stringify(saved));
+      },
+      item: (id) => data.get(id),
+      // Updates the object in place, so every holder of the item sees it.
+      setItem: (item) => {
+        if (data.has(item.id)) Object.assign(data.get(item.id), item);
+      },
+      progress: () => ({
+        finished: state.finished,
+        clean: state.clean,
+        total: items.length,
+        cards: state.queue.length,
+      }),
+    };
+  }
+
+  globalThis.KanjiApp = { createQuiz };
+  if (typeof document === 'undefined') return;
+
+  const Romaji = window.Romaji;
+
+  // ------------------------------------------------------------------- helpers
+
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key === 'class') el.className = value;
+      else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+      else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'hidden') el[key] = value;
+      else el.setAttribute(key, value === true ? '' : value);
+    }
+    el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+    return el;
+  }
+
+  class ApiError extends Error {
+    constructor(status, message) {
+      super(message);
+      this.status = status;
+    }
+  }
+
+  const AUTH_MESSAGE =
+    'Not signed in. On this device, open the link that "kanji serve --lan" printed (the one with ?key=…), then try again.';
+
+  async function api(method, path, body) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 20000);
+    let res;
+    let data = null;
+    try {
+      res = await fetch(path, {
+        method,
+        credentials: 'same-origin',
+        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: abort.signal,
+      });
+      try {
+        data = await res.json();
+      } catch (error) {
+        if (abort.signal.aborted) throw error;
+      }
+    } catch (error) {
+      throw new ApiError(0, 'Network error. Is the app still running?');
+    } finally {
+      clearTimeout(timer);
+    }
+    const auth = document.getElementById('auth');
+    if (res.status === 401) {
+      auth.textContent = AUTH_MESSAGE;
+      auth.hidden = false;
+      throw new ApiError(401, 'Not signed in.');
+    }
+    auth.hidden = true;
+    if (!res.ok) throw new ApiError(res.status, (data && data.error) || `Request failed (HTTP ${res.status}).`);
+    if (data === null) throw new ApiError(res.status, 'The server sent an unreadable reply.');
+    return data;
+  }
+
+  const KIND_LABEL = { component: 'component', kanji: 'kanji', vocab: 'vocabulary' };
+  const STAGE_NAMES = ['lesson', 'apprentice', 'guru', 'master', 'enlightened', 'burned'];
+  const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  // Each stage has a stamp, like the seal on finished work: new, learning,
+  // reached, craftsman, understood, done.
+  const STAMPS = { lesson: '新', apprentice: '習', guru: '達', master: '匠', enlightened: '悟', burned: '済' };
+
+  // Pass `label` only when no text next to the stamp says the same.
+  function stamp(stage, { label, text, extra } = {}) {
+    const attrs = label ? { role: 'img', 'aria-label': label, title: label } : { 'aria-hidden': 'true' };
+    return h('span', { class: `stamp ${extra || ''}`, 'data-stage': stage, lang: 'ja', ...attrs }, text || STAMPS[stage]);
+  }
+
+  // One drawing per group of levels: the plant grows with the difficulty.
+  const PLANTS = {
+    Seed: '<path d="M8 45h44" stroke="#8a4b08"/><path d="M30 45V33"/><path d="M30 34c0-8-6-11-13-11 0 8 5 12 13 11z" fill="#5cc27a"/>',
+    Sprout: '<path d="M8 49h44" stroke="#8a4b08"/><path d="M30 49V22"/><path d="M30 38c-9 1-14-4-14-12 8 0 14 4 14 12zM30 29c9 1 14-4 14-12-8 0-14 4-14 12z" fill="#5cc27a"/>',
+    Leaf: '<path d="M14 48C8 28 22 12 48 11c1 26-14 41-34 37z" fill="#5cc27a"/><path d="M10 53 36 25M23 39V28M27 35h11"/>',
+    Blossom: '<path d="M30 53V34"/><g fill="#ff9e80" stroke="#d3361f"><circle cx="30" cy="14" r="7"/><circle cx="41" cy="22" r="7"/><circle cx="37" cy="34" r="7"/><circle cx="23" cy="34" r="7"/><circle cx="19" cy="22" r="7"/></g><circle cx="30" cy="25" r="5" fill="#ffd23f" stroke="none"/>',
+    Tree: '<path d="M30 54V32M30 44l8-7" stroke="#8a4b08"/><path d="M17 38a10 10 0 0 1-2-19 15 15 0 0 1 29-2 11 11 0 0 1-1 21z" fill="#5cc27a"/>',
+    Forest: '<path d="M18 53V44M42 53V44M30 54V46" stroke="#8a4b08"/><path d="M18 14 7 44h22zM42 14 31 44h22z" fill="#1f8a4c"/><path d="M30 8 17 47h26z" fill="#5cc27a"/>',
+  };
+
+  function plant(tier) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [key, value] of Object.entries({
+      class: 'plant',
+      viewBox: '0 0 60 60',
+      fill: 'none',
+      stroke: '#0c4a32',
+      'stroke-width': '3',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    })) {
+      el.setAttribute(key, value);
+    }
+    el.innerHTML = PLANTS[tier] || PLANTS.Seed; // fixed drawings from this file only
+    return el;
+  }
+
+  function stageName(stage) {
+    if (stage <= 0) return 'lesson';
+    if (stage <= 4) return 'apprentice';
+    if (stage <= 6) return 'guru';
+    if (stage === 7) return 'master';
+    if (stage === 8) return 'enlightened';
+    return 'burned';
+  }
+
+  function fmtTime(t) {
+    if (t === null || t === undefined) return '—';
+    return new Date(t * 1000).toLocaleString(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  const fmtHour = (t) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const fmtNext = (t) => (t === null || t === undefined ? '—' : t * 1000 <= Date.now() ? 'now' : fmtTime(t));
+
+  function plainName(item) {
+    if (item.characters) return item.characters;
+    return `component #${item.wk_subject_id ?? item.id}, no text form`;
+  }
+
+  // The item as large Japanese text, or the placeholder for image-only ones.
+  function characters(item, withRuby) {
+    if (!item.characters) return h('span', { class: 'glyph placeholder' }, plainName(item));
+    const long = [...item.characters].length > 5 ? ' long' : '';
+    const el = h('span', { class: `glyph${long}`, lang: 'ja' });
+    if (withRuby && item.kind === 'vocab') el.append(...rubyNodes(item.ruby, item.characters, item.reading));
+    else el.textContent = item.characters;
+    return el;
+  }
+
+  // The item on manuscript squares, one character in each. Long text and
+  // items without characters fall back to plain text.
+  function squares(item, withRuby) {
+    const all = [...(item.characters || '')];
+    if (!all.length || all.length > 7) return characters(item, withRuby);
+    const aligned = withRuby && item.kind === 'vocab';
+    let pieces = [{ text: item.characters }];
+    if (aligned && item.ruby && item.ruby.length) pieces = item.ruby;
+    else if (aligned && item.reading !== item.characters) pieces = [{ text: item.characters, ruby: item.reading }];
+    const el = h(
+      'div',
+      { class: 'squares', lang: 'ja', role: 'img', 'aria-label': withRuby && item.reading ? `${item.characters}, ${item.reading}` : item.characters },
+      pieces.map((p) =>
+        h('span', { class: 'piece' }, p.ruby ? h('span', { class: 'above' }, p.ruby) : null, h('span', { class: 'cells' }, [...p.text].map((c) => h('span', null, c)))),
+      ),
+    );
+    el.style.setProperty('--n', String(all.length));
+    return el;
+  }
+
+  function rubyNodes(ruby, word, reading) {
+    let pieces = ruby;
+    if (!pieces || !pieces.length) {
+      pieces = [{ text: word, ruby: reading && reading !== word ? reading : null }];
+    }
+    return pieces.map((p) => (p.ruby ? h('ruby', null, p.text, h('rt', null, p.ruby)) : document.createTextNode(p.text)));
+  }
+
+  const jaList = (values) => h('span', { lang: 'ja' }, (values || []).join('、') || '—');
+  const enList = (values) => (values || []).join(', ') || '—';
+
+  // A definition list that leaves out empty rows.
+  function facts(rows) {
+    return h(
+      'dl',
+      { class: 'facts' },
+      rows.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => [h('dt', null, k), h('dd', null, v)]),
+    );
+  }
+
+  function partList(list) {
+    if (!list || !list.length) return null;
+    return h(
+      'ul',
+      { class: 'parts' },
+      list.map((c) => h('li', null, h('b', { lang: 'ja' }, c.characters || '?'), (c.meanings || []).length ? ` ${enList(c.meanings)}` : null)),
+    );
+  }
+
+  function itemFacts(item) {
+    return facts([
+      ['Meanings', enList(item.meanings)],
+      ['Readings', item.kind === 'component' ? null : jaList(item.readings)],
+      ['Components', partList(item.components)],
+      ['Kanji', partList(item.kanji)],
+      ['Your words with it', partList(item.words)],
+      ['Context', item.context ? h('span', { lang: 'ja' }, item.context) : null],
+    ]);
+  }
+
+  // ------------------------------------------------------------ sound and cheer
+
+  const canSpeak = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
+  const autoplay = {
+    get: () => localStorage.getItem('autoplay') !== 'off',
+    set: (on) => localStorage.setItem('autoplay', on ? 'on' : 'off'),
+  };
+
+  // Reads Japanese aloud with the device's own voice. Nothing leaves the page.
+  function speak(text) {
+    if (!canSpeak || !text) return;
+    const words = new SpeechSynthesisUtterance(text);
+    words.lang = 'ja-JP';
+    words.rate = 0.9;
+    const voice = speechSynthesis.getVoices().find((x) => x.lang.replace('_', '-').startsWith('ja'));
+    if (voice) words.voice = voice;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(words);
+  }
+
+  const spoken = (item) => (item.kind === 'vocab' ? item.reading || item.characters : '');
+
+  function speakButton(item) {
+    if (!canSpeak || !spoken(item)) return null;
+    return keepFocus(h('button', { type: 'button', onclick: () => speak(spoken(item)) }, 'Listen'));
+  }
+
+  function confetti() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const box = h('div', { class: 'confetti', 'aria-hidden': 'true' });
+    for (let i = 0; i < 60; i++) {
+      const bit = h('i');
+      bit.style.left = `${Math.random() * 100}%`;
+      bit.style.background = ['#ffd23f', '#ff9e80', '#8edb74', '#7accf6', '#d3361f', '#ffffff'][i % 6];
+      bit.style.animationDelay = `${Math.random() * 0.5}s`;
+      bit.style.animationDuration = `${1.6 + Math.random() * 1.4}s`;
+      box.append(bit);
+    }
+    document.body.append(box);
+    setTimeout(() => box.remove(), 3800);
+  }
+
+  function barFill(have, goal) {
+    const fill = h('span', { class: 'meter-fill' });
+    fill.style.width = `${goal ? Math.min(100, (have / goal) * 100) : 0}%`;
+    return fill;
+  }
+
+  // A labelled progress bar.
+  function meter(label, have, goal, note) {
+    return h(
+      'div',
+      { class: 'meter' },
+      h('div', { class: 'meter-text' }, h('span', null, label), h('b', null, note || `${have} of ${goal}`)),
+      h(
+        'div',
+        { class: 'meter-track', role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': String(goal), 'aria-valuenow': String(Math.min(have, goal)) },
+        barFill(have, goal),
+      ),
+    );
+  }
+
+  const goalMeter = (xp, goal) => meter(xp >= goal ? 'Daily goal reached' : 'Daily goal', xp, goal, `${xp} of ${goal} XP`);
+  const streakText = (n) => (n === 0 ? 'No streak yet. A review or lesson starts one.' : `${n} ${n === 1 ? 'day' : 'days'} in a row. One missed day is forgiven.`);
+
+  // Keeps the keyboard open on phones: tapping a button must not blur the input.
+  function keepFocus(button, isComposing) {
+    button.addEventListener('mousedown', (e) => {
+      if (!(isComposing && isComposing())) e.preventDefault();
+    });
+    return button;
+  }
+
+  // -------------------------------------------------------------- unsaved work
+
+  // Writes that must not be lost: review results, finished lessons, notes.
+  // They stay here, with a Retry button, until the server takes them.
+  const jobs = new Set();
+
+  function createJob(label, run) {
+    const job = { label, run, status: 'idle', error: '', result: null, inline: false, listeners: new Set() };
+    const notify = () => {
+      job.listeners.forEach((fn) => fn());
+      renderBanner();
+    };
+    job.send = async () => {
+      if (job.status === 'sending') return;
+      job.status = 'sending';
+      jobs.add(job);
+      notify();
+      try {
+        job.result = await job.run();
+        job.status = 'done';
+        job.error = '';
+        jobs.delete(job);
+      } catch (error) {
+        job.error = error.message;
+        // 404 and 409 will never succeed on a retry.
+        job.status = error.status === 404 || error.status === 409 ? 'gone' : 'failed';
+        if (job.status === 'gone') jobs.delete(job);
+      }
+      notify();
+    };
+    return job;
+  }
+
+  function renderBanner() {
+    const banner = document.getElementById('unsaved');
+    const failed = [...jobs].filter((job) => !job.inline && job.error);
+    banner.hidden = !failed.length;
+    banner.replaceChildren(
+      ...failed.map((job) =>
+        h(
+          'p',
+          null,
+          `Not saved yet: ${job.label}. ${job.error} `,
+          h('button', { type: 'button', disabled: job.status === 'sending', onclick: () => job.send() }, 'Retry'),
+        ),
+      ),
+    );
+  }
+
+  // -------------------------------------------------------------------- router
+
+  let view = null;
+
+  const SCREENS = {
+    '': homeScreen,
+    lessons: lessonsScreen,
+    reviews: reviewsScreen,
+    levels: levelsScreen,
+    progress: progressScreen,
+    items: itemsScreen,
+    add: addScreen,
+    settings: settingsScreen,
+  };
+
+  function route() {
+    if (view) {
+      view.alive = false;
+      view.cleanups.forEach((fn) => fn());
+    }
+    const [name = '', arg] = location.hash.replace(/^#\/?/, '').split('/');
+    const root = h('div', { class: 'screen' });
+    view = { alive: true, root, cleanups: [], onKey: null, dirty: null };
+    document.body.classList.remove('in-session');
+    document.getElementById('main').replaceChildren(root);
+    const section = name === 'add' ? 'items' : name;
+    for (const link of document.querySelectorAll('nav a')) {
+      if (link.getAttribute('href') === `#/${section}`) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    window.scrollTo(0, 0);
+    const screen = name === 'items' && arg ? (v) => editScreen(v, arg) : name === 'levels' && arg ? (v) => levelScreen(v, arg) : SCREENS[name] || homeScreen;
+    screen(view);
+  }
+
+  // Shows "Loading", then the result of `load`; errors get a Retry button.
+  async function loadInto(v, load, render) {
+    v.root.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+    let data;
+    try {
+      data = await load();
+    } catch (error) {
+      if (!v.alive) return;
+      v.root.replaceChildren(
+        h('p', { class: 'error', role: 'alert' }, error.message),
+        h('button', { type: 'button', onclick: () => loadInto(v, load, render) }, 'Retry'),
+      );
+      return;
+    }
+    if (!v.alive) return;
+    v.root.replaceChildren();
+    render(data);
+  }
+
+  // ---------------------------------------------------------------------- home
+
+  function homeScreen(v) {
+    v.root.classList.add('wide-page');
+    loadInto(
+      v,
+      async () => {
+        const s = await api('GET', '/api/summary');
+        const level = s.level ? await api('GET', `/api/levels/${s.level.status.level}`) : null;
+        return { s, level };
+      },
+      ({ s, level }) => {
+        const go = (href, next, label, sub) => h('a', { class: `go ${next ? 'next' : ''}`, href }, h('b', null, label), h('span', { class: 'small' }, sub));
+        const left = s.lessons_left_today;
+        const lessonSub = !s.lessons ? 'open a level for more' : left > 0 ? `${s.lessons} waiting` : 'daily limit reached';
+        const round = s.session_size ? Math.min(s.session_size, s.due) : s.due;
+        const reviewSub = s.due
+          ? s.due === round
+            ? 'all that is due'
+            : `${s.due} are due`
+          : s.next_review_at
+            ? `next ${fmtNext(s.next_review_at)}`
+            : 'nothing scheduled';
+
+        const status = level && level.status;
+        const missing = status ? status.needed - status.known : 0;
+        const intro = h(
+          'div',
+          null,
+          status
+            ? h('a', { class: 'lead', href: `#/levels/${status.level}` }, `Level ${status.level} of ${level.of}, ${level.difficulty.toLowerCase()}`)
+            : null,
+          h('h1', null, status ? `${missing} more kanji at guru and this plot is grown` : 'Every plot is grown'),
+          h(
+            'div',
+            { class: 'go-row' },
+            go('#/reviews', s.due > 0, s.due ? `Review ${round}` : 'No reviews', reviewSub),
+            go('#/lessons', !s.due && s.lessons > 0 && left > 0, s.lessons ? 'Learn new' : 'No lessons', lessonSub),
+          ),
+        );
+        v.root.append(h('div', { class: 'hero bleed first' }, intro, level ? h('div', { class: 'plot-side' }, plot(level.kanji)) : null));
+
+        if (s.dictionaries && s.dictionaries.words === 0) {
+          v.root.append(
+            h('p', { class: 'notice' }, 'No dictionaries yet. Run ', h('code', null, 'kanji import-dict'), ' in a terminal.'),
+          );
+        }
+        const k = s.kinds || {};
+        v.root.append(
+          h(
+            'section',
+            null,
+            h('h2', null, 'Your stamps'),
+            h(
+              'ul',
+              { class: 'stamps' },
+              STAGE_NAMES.map((name) =>
+                h('li', null, stamp(name), h('span', null, h('b', null, String((s.stages && s.stages[name]) || 0)), h('span', { class: 'small' }, capital(name)))),
+              ),
+            ),
+            h('p', { class: 'muted small' }, `${k.kanji || 0} kanji, ${k.vocab || 0} words and ${k.component || 0} components`),
+          ),
+          h(
+            'div',
+            { class: 'halves' },
+            h('section', null, h('h2', null, 'Today'), goalMeter(s.xp_today, s.daily_goal), h('p', { class: 'muted' }, streakText(s.streak))),
+            forecast(s.forecast || []),
+          ),
+        );
+      },
+    );
+  }
+
+  // The kanji of a level as a planted plot: one square each, coloured by stage.
+  function plot(kanji) {
+    return h(
+      'ul',
+      { class: 'plot' },
+      kanji.map((x) => {
+        const stage = x.stage === null ? 'none' : stageName(x.stage);
+        const label = `${x.characters}, ${x.meaning || ''}, ${stage === 'none' ? 'not started' : stage}`;
+        const attrs = { class: 'cell', 'data-stage': stage, lang: 'ja', title: label };
+        return h('li', null, x.id === null ? h('span', attrs, x.characters) : h('a', { ...attrs, href: `#/items/${x.id}`, 'aria-label': label }, x.characters));
+      }),
+    );
+  }
+
+  // Single series: reviews that become due in each of the next 24 hours.
+  function forecast(buckets) {
+    const max = Math.max(1, ...buckets.map((b) => b.count));
+    const added = buckets.reduce((sum, b) => sum + b.count, 0);
+    if (!added) return h('section', null, h('h2', null, 'Coming up'), h('p', { class: 'muted' }, 'No new reviews in the next 24 hours.'));
+    const describe = (b) => `${fmtHour(b.at)}: +${b.count}, ${b.total} due in total`;
+    const resting = `${added} more in the next 24 hours`;
+    const caption = h('p', { class: 'muted small chart-caption' }, resting);
+    let labelled = false;
+
+    const chart = h(
+      'div',
+      { class: 'chart', role: 'img', 'aria-label': `Review forecast. ${resting}.` },
+      buckets.map((b, i) => {
+        const bar = h('span', { class: `bar ${!b.count ? 'none' : b.count === max ? 'most' : ''}` });
+        bar.style.height = `${(b.count / max) * 78}%`; // room for the number on top
+        const slot = h('span', { class: 'slot' }, bar);
+        if (b.count === max && !labelled) {
+          labelled = true;
+          const value = h('span', { class: 'bar-value' }, String(b.count));
+          value.style.bottom = bar.style.height;
+          slot.append(value);
+        }
+        const show = () => (caption.textContent = describe(b));
+        slot.addEventListener('pointerenter', show);
+        slot.addEventListener('click', show);
+        return h('span', { class: 'column' }, slot, h('span', { class: 'tick' }, i % 6 === 0 ? fmtHour(b.at) : ''));
+      }),
+    );
+    chart.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') caption.textContent = resting;
+    });
+
+    const rows = buckets.filter((b) => b.count);
+    return h(
+      'section',
+      null,
+      h('h2', null, 'Coming up'),
+      chart,
+      caption,
+      rows.length
+        ? h(
+            'details',
+            { class: 'small' },
+            h('summary', null, 'As a table'),
+            h(
+              'table',
+              null,
+              h('tr', null, h('th', null, 'Time'), h('th', null, 'New'), h('th', null, 'Total due')),
+              rows.map((b) => h('tr', null, h('td', null, fmtTime(b.at)), h('td', null, String(b.count)), h('td', null, String(b.total)))),
+            ),
+          )
+        : null,
+    );
+  }
+
+  // -------------------------------------------------------------------- levels
+
+  function levelsScreen(v) {
+    v.root.classList.add('wide-page');
+    loadInto(
+      v,
+      () => api('GET', '/api/levels'),
+      (data) => {
+        v.root.append(
+          h('h1', null, 'Levels'),
+          h('p', null, 'Bring 90% of a level to guru to pass it. Open any level you like.'),
+        );
+        for (const tier of data.tiers) {
+          v.root.append(
+            h(
+              'section',
+              { class: 'tier bleed' },
+              h('div', { class: 'tier-head' }, plant(tier.name), h('div', null, h('h2', null, tier.name), h('span', null, `${tier.difficulty}, ${tier.about}`))),
+              h(
+                'ul',
+                { class: 'level-grid' },
+                tier.levels.map((l) => {
+                  const state = [l.passed && 'passed', l.level === data.current && 'current', l.open && !l.passed && 'open'].filter(Boolean);
+                  return h(
+                    'li',
+                    null,
+                    h(
+                      'a',
+                      {
+                        class: `level ${state.join(' ')}`,
+                        href: `#/levels/${l.level}`,
+                        'aria-label': `Level ${l.level}, ${l.name}, ${l.known} of ${l.total} kanji at guru${state.length ? `, ${state.join(', ')}` : ''}`,
+                      },
+                      h('b', null, String(l.level)),
+                      h('span', null, l.passed ? 'Passed' : `${l.known} of ${l.total}`),
+                      l.passed ? null : h('span', { class: 'meter-track' }, barFill(l.known, l.total)),
+                    ),
+                  );
+                }),
+              ),
+            ),
+          );
+        }
+        const now = v.root.querySelector('.level.current');
+        if (now && data.current > 12) now.scrollIntoView({ block: 'center' });
+      },
+    );
+  }
+
+  function levelScreen(v, number, message) {
+    v.root.classList.add('wide-page');
+    loadInto(
+      v,
+      () => api('GET', `/api/levels/${encodeURIComponent(number)}`),
+      (d) => {
+        const s = d.status;
+        const tile = (kind) => (x) => {
+          const stage = x.stage === null ? 'none' : stageName(x.stage);
+          const inside = [
+            h('b', { lang: 'ja' }, x.characters),
+            x.reading ? h('span', { class: 'small', lang: 'ja' }, x.reading) : null,
+            h('span', { class: 'small' }, x.meaning || ''),
+          ];
+          const label = { class: `tile ${kind}`, 'data-stage': stage, title: stage === 'none' ? 'Not started' : capital(stage) };
+          return h('li', null, x.id === null ? h('span', label, inside) : h('a', { ...label, href: `#/items/${x.id}` }, inside));
+        };
+        const status = h('p', { class: 'muted small', role: 'status' }, message || '');
+        const missing = s.total - s.started;
+        let action = null;
+        if (!s.open) {
+          action = h('button', { type: 'button', class: 'primary wide' }, missing ? `Open level: add ${missing} kanji to lessons` : 'Open level: add its words');
+          action.addEventListener('click', async () => {
+            action.disabled = true;
+            status.textContent = 'Opening…';
+            try {
+              const added = await api('POST', `/api/levels/${s.level}/open`, {});
+              if (v.alive) levelScreen(v, number, `Added ${added.kanji} kanji and ${added.words} words to your lessons. More words open as kanji reach guru.`);
+            } catch (error) {
+              status.textContent = error.message;
+              action.disabled = false;
+            }
+          });
+        }
+        v.root.append(
+          h(
+            'div',
+            { class: 'row spread' },
+            h('a', { class: 'button', href: '#/levels' }, 'All levels'),
+            h('span', { class: 'pair' }, s.level > 1 ? h('a', { class: 'button', href: `#/levels/${s.level - 1}` }, 'Previous') : null, s.level < d.of ? h('a', { class: 'button', href: `#/levels/${s.level + 1}` }, 'Next') : null),
+          ),
+          h(
+            'div',
+            { class: 'level-hero bleed' },
+            plant(d.tier),
+            h(
+              'div',
+              null,
+              h('span', null, `Level ${s.level} of ${d.of}, ${d.difficulty.toLowerCase()}`),
+              h('h1', null, s.name),
+              meter(s.passed ? 'Passed' : 'Kanji at guru', s.known, s.needed, s.passed ? `${s.known} of ${s.total} at guru` : `${s.known} of ${s.needed} to pass`),
+            ),
+          ),
+          action || '',
+          status,
+          h('ul', { class: 'legend' }, STAGE_NAMES.map((n) => h('li', null, stamp(n), capital(n)))),
+          h('h2', null, `Kanji (${d.kanji.length})`),
+          h('ul', { class: 'tiles' }, d.kanji.map(tile('kanji'))),
+          h('h2', null, `Words (${d.words.length})`),
+          h('ul', { class: 'tiles words' }, d.words.map(tile('vocab'))),
+        );
+      },
+    );
+  }
+
+  // ------------------------------------------------------------------ progress
+
+  function progressScreen(v) {
+    v.root.classList.add('wide-page');
+    loadInto(
+      v,
+      () => api('GET', '/api/progress'),
+      (d) => {
+        const g = d.game;
+        const stat = (value, label) => h('li', null, h('b', null, String(value)), h('span', { class: 'small' }, label));
+        const heat = h('div', { class: 'heat', role: 'img', 'aria-label': `Activity in the last 12 weeks: ${g.days.filter(Boolean).length} active days` });
+        for (let i = 0; i < g.first_weekday; i++) heat.append(h('i', { class: 'blank' }));
+        const today = new Date();
+        g.days.forEach((n, i) => {
+          const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (g.days.length - 1 - i));
+          const heatLevel = n === 0 ? 0 : n < 10 ? 1 : n < 25 ? 2 : n < 50 ? 3 : 4;
+          heat.append(h('i', { 'data-heat': String(heatLevel), title: `${day.toLocaleDateString()}: ${n}` }));
+        });
+        const order = [...d.badges].sort((a, b) => (b.have >= b.goal) - (a.have >= a.goal) || b.have / b.goal - a.have / a.goal);
+        v.root.append(
+          h('h1', null, 'Progress'),
+          h('ul', { class: 'figures' }, stat(g.xp_total.toLocaleString(), 'total XP'), stat(g.streak, 'day streak'), stat(g.best_streak, 'best streak'), stat(g.reviews, 'reviews here')),
+          h(
+            'div',
+            { class: 'halves' },
+            h('section', null, h('h2', null, 'Today'), goalMeter(g.xp_today, d.daily_goal), h('p', { class: 'muted' }, streakText(g.streak))),
+            h('section', null, h('h2', null, 'Last 12 weeks'), heat),
+          ),
+          h('h2', null, `Badges (${d.badges.filter((b) => b.have >= b.goal).length} of ${d.badges.length})`),
+          h(
+            'ul',
+            { class: 'badges' },
+            order.map((b) => {
+              const got = b.have >= b.goal;
+              return h(
+                'li',
+                { class: got ? 'got' : 'todo' },
+                stamp('badge', { text: b.icon }),
+                h(
+                  'div',
+                  null,
+                  h('b', null, b.name),
+                  h('span', { class: 'small' }, got ? `Earned: ${b.about}` : `${b.about} (${b.have} of ${b.goal})`),
+                  got ? null : h('span', { class: 'meter-track', 'aria-hidden': 'true' }, barFill(b.have, b.goal)),
+                ),
+              );
+            }),
+          ),
+          h('h2', null, 'Trouble spots'),
+        );
+        if (!d.trouble.length) {
+          v.root.append(h('p', { class: 'muted' }, 'Nothing keeps going wrong.'));
+          return;
+        }
+        v.root.append(
+          h('p', { class: 'muted small' }, 'Items you miss most. Practice does not change their review times.'),
+          h('ul', { class: 'tiles' }, d.trouble.map((i) => h('li', null, h('a', { class: 'tile', 'data-stage': i.stage_name, href: `#/items/${i.id}` }, h('b', { lang: 'ja' }, plainName(i)), h('span', { class: 'small' }, i.meanings[0] || ''))))),
+          h('button', { type: 'button', class: 'primary wide', onclick: () => mountQuiz(v, d.trouble, 'practice') }, `Practice these ${d.trouble.length}`),
+        );
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------- quiz
+
+  // Exit, progress bar and count, above the card.
+  function quizTop(fill, count) {
+    const exit = h('a', { class: 'exit', href: '#/', 'aria-label': 'Exit' });
+    exit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>';
+    return h('div', { class: 'quiz-top' }, exit, h('div', { class: 'meter-track', 'aria-hidden': 'true' }, fill), count);
+  }
+
+  // Used by reviews ("review"), the lesson quiz ("lesson") and ungraded
+  // practice ("practice").
+  function mountQuiz(v, items, mode) {
+    v.root.classList.remove('wide-page');
+    const quiz = createQuiz(items);
+    const typer = Romaji.createTyper();
+    const made = []; // jobs started here, moved to the banner when we leave
+
+    let phase = 'ask'; // ask | checking | revealed | result | done
+    let card = null; // the card on screen
+    let last = null; // the latest answer, for undo
+    let finish = null; // lesson mode: the "finish" job
+    let busy = false; // a request is in flight
+    let composing = false;
+    let touched = false; // typed on this card
+    let lockedValue = '';
+    let combo = 0; // right answers in a row
+    let bestCombo = 0;
+
+    const progress = h('span', { class: 'progress' });
+    const undoButton = keepFocus(
+      h('button', { type: 'button', title: 'Ctrl+Z or ⌘Z', onclick: () => undo() }, 'Undo last answer'),
+    );
+    const roundFill = h('span', { class: 'meter-fill' });
+    const face = h('div', { class: 'card' });
+    const panel = h('div', { class: 'panel bleed first' }, quizTop(roundFill, progress), face);
+    const band = h('div', { class: 'band', id: 'prompt' });
+    const input = h('input', {
+      type: 'text',
+      id: 'answer',
+      'aria-labelledby': 'prompt',
+      autocomplete: 'off',
+      autocapitalize: 'none',
+      autocorrect: 'off',
+      spellcheck: 'false',
+      enterkeyhint: 'go',
+    });
+    const submitButton = keepFocus(h('button', { type: 'submit', class: 'primary' }, 'Check'), () => composing);
+    const form = h('form', { class: 'answer', novalidate: true }, input, submitButton);
+    const self = h('div', { class: 'selfgrade', tabindex: '-1' });
+    const status = h('p', { class: 'status', role: 'status' });
+    const feedback = h('div', { class: 'feedback' });
+    const finished = h('div', { class: 'finished', hidden: true });
+    const tools = h('div', { class: 'tools' }, undoButton);
+    const quizArea = h('div', { class: 'quiz' }, band, form, self, status, feedback, tools);
+
+    document.body.classList.add('in-session');
+    v.root.replaceChildren(h('h1', { class: 'visually-hidden' }, mode === 'review' ? 'Reviews' : mode === 'lesson' ? 'Lesson quiz' : 'Practice'), panel, quizArea, finished);
+    v.cleanups.push(() => {
+      made.forEach((job) => (job.inline = false));
+      renderBanner();
+    });
+
+    const convert = () => {
+      if (!card || card.part !== 'reading') return;
+      const result = typer.update(input.value, input.selectionStart);
+      if (result.value !== input.value) {
+        input.value = result.value;
+        input.setSelectionRange(result.caret, result.caret);
+      }
+    };
+    input.addEventListener('compositionstart', () => (composing = true));
+    input.addEventListener('compositionend', () => {
+      composing = false;
+      if (phase === 'ask') convert();
+    });
+    input.addEventListener('input', (e) => {
+      if (phase !== 'ask') {
+        input.value = lockedValue;
+        return;
+      }
+      touched = true;
+      if (form.dataset.verdict) {
+        delete form.dataset.verdict;
+        status.textContent = '';
+      }
+      if (!composing && !e.isComposing) convert();
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submit();
+    });
+
+    function canUndo() {
+      if (!last || busy || phase === 'checking' || finish) return false;
+      return !last.job || last.job.status === 'done';
+    }
+
+    function saving() {
+      return Boolean(last && last.job && last.job.status === 'sending');
+    }
+
+    function updateControls() {
+      const p = quiz.progress();
+      progress.textContent = `${p.finished} of ${p.total}`;
+      roundFill.style.width = `${p.total ? (p.finished / p.total) * 100 : 0}%`;
+      undoButton.disabled = !canUndo();
+      undoButton.hidden = !last;
+      const waiting = busy || phase === 'checking' || (phase === 'result' && saving());
+      submitButton.disabled = waiting;
+      submitButton.textContent = phase === 'result' ? 'Next' : 'Check';
+      for (const button of v.root.querySelectorAll('button[data-action]')) button.disabled = waiting;
+    }
+
+    function actionButton(label, onclick, extra) {
+      return h('button', { type: 'button', 'data-action': true, onclick, ...extra }, label);
+    }
+
+    function show(area) {
+      panel.hidden = area !== 'quiz';
+      quizArea.hidden = area !== 'quiz';
+      finished.hidden = area !== 'finished';
+    }
+
+    function renderCard(message) {
+      // Whatever is still unsaved from the previous card moves to the banner.
+      made.forEach((job) => (job.inline = false));
+      renderBanner();
+      card = quiz.current();
+      if (!card) {
+        renderFinished();
+        return;
+      }
+      show('quiz');
+      document.body.classList.add('in-session'); // again, after undo from the end screen
+      phase = 'ask';
+      touched = false;
+      composing = false;
+      typer.reset();
+      const reading = card.part === 'reading';
+      face.replaceChildren(squares(card.item, false), h('span', { class: 'kind' }, capital(KIND_LABEL[card.item.kind])));
+      panel.dataset.kind = card.item.kind;
+      quizArea.dataset.part = card.part;
+      // The other half is only a visual cue, so screen readers skip it.
+      const half = (label, on) => (on ? h('strong', null, label) : h('span', { 'aria-hidden': 'true' }, label));
+      band.replaceChildren(half('Meaning', !reading), card.item.kind === 'component' ? '' : half('Reading', reading));
+      input.value = '';
+      lockedValue = '';
+      input.lang = reading ? 'ja' : 'en';
+      input.placeholder = reading ? 'Reading, type romaji' : 'Meaning in English';
+      delete form.dataset.verdict;
+      form.hidden = card.selfGraded;
+      self.replaceChildren();
+      feedback.replaceChildren();
+      tools.replaceChildren(undoButton);
+      status.textContent = message || '';
+      window.scrollTo(0, 0);
+      if (card.selfGraded) {
+        const reveal = actionButton('Reveal', () => revealCard(), { class: 'primary' });
+        self.append(reveal);
+        updateControls();
+        reveal.focus();
+      } else {
+        updateControls();
+        input.focus();
+      }
+    }
+
+    function shake(message) {
+      status.textContent = message;
+      form.dataset.verdict = 'close';
+      input.classList.remove('shake');
+      void input.offsetWidth; // restart the animation
+      input.classList.add('shake');
+      input.focus();
+    }
+
+    async function submit() {
+      if (composing) return;
+      if (phase === 'result') {
+        next();
+        return;
+      }
+      if (phase !== 'ask' || busy || card.selfGraded) return;
+      let value = input.value;
+      if (card.part === 'reading') value = Romaji.toHiragana(value, { final: true });
+      value = value.trim();
+      if (!value) return;
+      if (card.part === 'reading' && /[a-z]/i.test(value)) {
+        // Unfinished romaji is a typing slip, not a wrong answer.
+        shake('Finish the kana, some letters are left');
+        return;
+      }
+      input.value = value;
+      typer.reset();
+      lockedValue = value;
+      phase = 'checking';
+      busy = true;
+      delete form.dataset.verdict;
+      status.textContent = 'Checking…';
+      updateControls();
+
+      let reply;
+      try {
+        reply = await api('POST', '/api/answer', { id: card.id, part: card.part, answer: value });
+      } catch (error) {
+        if (!v.alive) return;
+        busy = false;
+        if (error.status === 404) {
+          quiz.drop(card.id);
+          last = null;
+          renderCard('That item no longer exists, so it was skipped.');
+          return;
+        }
+        phase = 'ask';
+        status.textContent = `Couldn't check: ${error.message} Press Enter to try again.`;
+        updateControls();
+        return;
+      }
+      if (!v.alive) return;
+      busy = false;
+      if (reply.verdict === 'close') {
+        phase = 'ask';
+        shake('Close. Check your spelling');
+        updateControls();
+        return;
+      }
+      applyAnswer(reply.verdict === 'correct', { typed: value, accepted: reply.accepted || [] });
+    }
+
+    function applyAnswer(correct, info) {
+      const snapshot = quiz.snapshot();
+      const answered = card;
+      const { complete } = quiz.answer(correct);
+      last = { snapshot, card: answered, correct, job: null, combo, bestCombo, ...info };
+      combo = correct ? combo + 1 : 0;
+      bestCombo = Math.max(bestCombo, combo);
+      if (answered.part === 'reading' && autoplay.get()) speak(spoken(answered.item));
+      phase = 'result';
+
+      if (complete && mode === 'review') {
+        const job = createJob(`review result for ${plainName(answered.item)}`, () => api('POST', '/api/grade', complete));
+        job.itemId = complete.id;
+        job.item = answered.item;
+        last.job = track(job);
+      }
+      if (mode === 'lesson' && !quiz.current()) {
+        const ids = items.map((item) => item.id);
+        finish = track(createJob(`finished lesson (${ids.length} items)`, () => api('POST', '/api/lessons/finish', { ids })));
+      }
+
+      renderResult();
+      if (last.job) last.job.send();
+      else if (finish) finish.send();
+    }
+
+    function track(job) {
+      job.inline = true;
+      made.push(job);
+      job.listeners.add(() => {
+        if (!v.alive) return;
+        // The feedback of the last card stays in the hidden quiz area.
+        const slot = (phase === 'done' ? finished : feedback).querySelector('.save-line');
+        const current = (last && last.job === job) || finish === job;
+        if (slot && current && (phase === 'result' || phase === 'done')) fillSaveLine(slot, job);
+        updateControls();
+      });
+      return job;
+    }
+
+    function fillSaveLine(slot, job) {
+      slot.className = `save-line ${job.status}`;
+      if (job.status === 'failed') {
+        slot.replaceChildren(
+          `Couldn't save the ${job === finish ? 'finished lesson' : 'result'}: ${job.error} `,
+          h('button', { type: 'button', onclick: () => job.send() }, 'Retry'),
+        );
+      } else if (job.status === 'gone') {
+        slot.replaceChildren(`Not changed (it may already be saved): ${job.error}`);
+      } else if (job.status !== 'done') {
+        slot.replaceChildren('Saving…');
+      } else if (job === finish) {
+        slot.replaceChildren(`Lesson complete. ${job.result.finished} items moved to reviews.`);
+      } else {
+        const g = job.result;
+        const up = g.to_stage > g.from_stage;
+        const moved = stageName(g.from_stage) !== g.stage_name;
+        const title = up ? (moved ? `Now ${g.stage_name}` : `Up a step, still ${g.stage_name}`) : moved ? `Back to ${g.stage_name}` : `Stays ${g.stage_name}`;
+        const when = g.to_stage >= 9 ? 'No more reviews' : `Next review ${fmtNext(g.available_at)}`;
+        slot.classList.add(up ? 'up' : 'down');
+        slot.replaceChildren(
+          stamp(g.stage_name, { extra: `tilt ${job.stamped ? '' : 'press'}` }),
+          h('span', null, h('strong', null, title), when, h('span', { class: 'block' }, `+${g.xp} XP${combo >= 3 ? `, ${combo} right in a row` : ''}`)),
+        );
+        job.stamped = true;
+        const news = [];
+        if (g.unlocked.length) {
+          news.push(h('p', { class: 'unlock' }, 'New words in lessons: ', h('span', { lang: 'ja' }, g.unlocked.join('、'))));
+        }
+        if (g.level_passed) {
+          news.push(
+            h('p', { class: 'level-up' }, `Level ${g.level_passed.level} passed. `, h('a', { href: `#/levels/${g.level_passed.level + 1}` }, 'See the next level')),
+          );
+          if (!job.cheered) confetti();
+          job.cheered = true;
+        }
+        const old = slot.nextElementSibling;
+        if (old && old.matches('.news')) old.remove();
+        if (news.length) slot.after(h('div', { class: 'news' }, news));
+      }
+    }
+
+    function renderResult() {
+      const { card: answered, correct } = last;
+      const item = answered.item;
+      const reading = answered.part === 'reading';
+      const verdict = correct ? 'Correct' : answered.selfGraded ? 'Missed. It will come back.' : 'Not quite. It will come back.';
+      status.textContent = verdict;
+      form.dataset.verdict = correct ? 'correct' : 'wrong';
+
+      const nodes = [];
+      if (last.added) nodes.push(h('p', { class: 'muted small' }, 'Added as a synonym.'));
+      if (!answered.selfGraded) {
+        const list = reading ? jaList(last.accepted) : enList(last.accepted);
+        nodes.push(h('p', { class: correct ? 'muted small' : 'accepted' }, 'Accepted: ', list));
+        if (!correct) {
+          nodes.push(
+            facts([
+              ['Mnemonic', item.mnemonic],
+              ['Note', item.note],
+            ]),
+          );
+          if (!reading) {
+            nodes.push(actionButton('Add my answer as a synonym', () => addSynonym()));
+          }
+        }
+      }
+      const job = last.job || finish;
+      const slot = h('div', { class: 'save-line' });
+      if (job) nodes.unshift(slot);
+      feedback.replaceChildren(...nodes);
+      if (job) fillSaveLine(slot, job);
+      tools.replaceChildren(speakButton(item) || '', undoButton);
+
+      if (answered.selfGraded) {
+        const nextButton = actionButton('Next', () => next(), { class: 'primary' });
+        self.querySelector('.choices').replaceChildren(nextButton);
+        updateControls();
+        nextButton.focus();
+        // A button that is disabled while saving cannot take the focus.
+        if (nextButton.disabled) self.focus();
+      } else {
+        updateControls();
+        input.focus();
+      }
+    }
+
+    function next() {
+      if (phase !== 'result' || busy || saving()) return;
+      renderCard();
+    }
+
+    function revealCard() {
+      if (phase !== 'ask' || busy || !card.selfGraded) return;
+      phase = 'revealed';
+      const item = card.item;
+      self.replaceChildren(
+        facts([
+          ['Meanings', enList(item.meanings)],
+          ['Readings', item.kind === 'component' ? null : jaList(item.readings)],
+          ['Note', item.note],
+          ['Mnemonic', item.mnemonic],
+        ]),
+      );
+      if (item.kind === 'component' && !(item.meanings || []).length) self.append(nameForm(item));
+      self.append(
+        h(
+          'div',
+          { class: 'choices' },
+          actionButton('Knew it (Y)', () => selfAnswer(true), { class: 'primary' }),
+          actionButton("Didn't (N)", () => selfAnswer(false)),
+        ),
+      );
+      updateControls();
+      self.focus();
+    }
+
+    function selfAnswer(knew) {
+      if (phase !== 'revealed' || busy) return;
+      applyAnswer(knew, { typed: '', accepted: [] });
+    }
+
+    function nameForm(item) {
+      const field = h('input', { type: 'text', autocomplete: 'off', id: 'name-field' });
+      const note = h('span', { class: 'muted small', role: 'status' });
+      const button = h('button', { type: 'submit' }, 'Save name');
+      const el = h(
+        'form',
+        { class: 'name-form' },
+        h('label', { for: 'name-field' }, 'Give this component a name (your own words)'),
+        h('div', { class: 'row' }, field, button),
+        note,
+      );
+      el.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = field.value.trim();
+        if (!name || button.disabled) return;
+        button.disabled = true;
+        note.textContent = 'Saving…';
+        try {
+          quiz.setItem(await api('PATCH', `/api/items/${item.id}`, { meanings: [name] }));
+          note.textContent = `Saved: ${name}`;
+          field.disabled = true;
+          if (v.alive) self.focus();
+        } catch (error) {
+          note.textContent = error.message;
+          button.disabled = false;
+        }
+      });
+      return el;
+    }
+
+    async function addSynonym() {
+      if (busy || phase !== 'result' || !last || last.correct) return;
+      const answer = last;
+      busy = true;
+      updateControls();
+      let item;
+      try {
+        item = await api('POST', `/api/items/${answer.card.id}/synonym`, { meaning: answer.typed });
+      } catch (error) {
+        busy = false;
+        if (!v.alive) return;
+        status.textContent = `Couldn't add the synonym: ${error.message}`;
+        updateControls();
+        return;
+      }
+      busy = false;
+      quiz.setItem(item);
+      if (!v.alive) return;
+      quiz.restore(answer.snapshot);
+      combo = answer.combo;
+      bestCombo = answer.bestCombo;
+      card = answer.card;
+      applyAnswer(true, { typed: answer.typed, accepted: item.meanings || [], added: true });
+    }
+
+    async function undo() {
+      if (!canUndo()) return;
+      const answer = last;
+      if (answer.job) {
+        busy = true;
+        updateControls();
+        try {
+          const reply = await api('POST', '/api/undo', { log_id: answer.job.result.log_id });
+          quiz.setItem(reply.item);
+        } catch (error) {
+          busy = false;
+          if (!v.alive) return;
+          status.textContent = `Couldn't undo: ${error.message}`;
+          updateControls();
+          return;
+        }
+        busy = false;
+        if (!v.alive) return;
+      }
+      quiz.restore(answer.snapshot);
+      combo = answer.combo;
+      bestCombo = answer.bestCombo;
+      if (answer.job) made.splice(made.indexOf(answer.job), 1);
+      last = null;
+      renderCard('Undone. Answer it again.');
+    }
+
+    function renderFinished() {
+      phase = 'done';
+      const p = quiz.progress();
+      const slot = h('div', { class: 'save-line' });
+      if (finish) {
+        finish.inline = true;
+        fillSaveLine(slot, finish);
+        renderBanner();
+      }
+      const labels = { review: 'Another round', lesson: 'Next lesson batch', practice: 'Back to progress' };
+      const again = h('button', { type: 'button', class: 'primary', onclick: () => route() }, labels[mode]);
+      const xp = made.reduce((sum, job) => sum + ((job.result && job.result.xp) || 0), 0) + (mode === 'lesson' ? 5 * p.total : 0);
+      const today = h('div', { class: 'after' });
+      const perfect = p.finished > 0 && p.clean === p.finished;
+      const name = { review: 'Round', lesson: 'Lesson', practice: 'Practice' }[mode];
+      const title = perfect && mode === 'review' ? 'Perfect round' : `${name} done`;
+      const gains = made.map((job) => job.result && job.item && { ...job.result, item: job.item }).filter((g) => g && g.to_stage > g.from_stage && stageName(g.from_stage) !== g.stage_name);
+      finished.replaceChildren(
+        h(
+          'div',
+          { class: 'finish-hero bleed first' },
+          stamp('done', { text: perfect ? '優' : '済', extra: 'press' }),
+          h('h2', null, mode === 'practice' ? title : `${title}, ${xp} XP`),
+          h('p', null, `${p.clean} of ${p.finished} without a mistake. Best run: ${bestCombo}.`),
+        ),
+        finish ? slot : '',
+        today,
+        gains.length
+          ? h(
+              'section',
+              null,
+              h('h2', null, 'New stamps'),
+              h(
+                'ul',
+                { class: 'gains' },
+                gains.map((g) =>
+                  h('li', null, h('b', { lang: 'ja' }, plainName(g.item)), h('span', null, enList((g.item.meanings || []).slice(0, 2))), stamp(g.stage_name, { label: capital(g.stage_name) })),
+                ),
+              ),
+            )
+          : '',
+        h('div', { class: 'row' }, again, h('a', { class: 'button', href: '#/' }, 'Home')),
+      );
+      if (mode !== 'practice') {
+        confetti();
+        // Only decoration: without it the screen is still complete.
+        api('GET', '/api/summary').then(
+          (s) =>
+            today.replaceChildren(
+              h('h2', null, 'Today'),
+              goalMeter(s.xp_today, s.daily_goal),
+              h('p', { class: 'muted' }, `${streakText(s.streak)} ${s.due ? `${s.due} reviews still due.` : 'No reviews left for now.'}`),
+            ),
+          () => {},
+        );
+      }
+      show('finished');
+      document.body.classList.remove('in-session');
+      updateControls();
+      again.focus();
+    }
+
+    v.onKey = (e) => {
+      const target = e.target;
+      const inField = target.matches('input, textarea, select');
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        // With typed text in the box, leave the browser's own undo alone.
+        if (inField && target !== input) return;
+        if (phase === 'ask' && touched) return;
+        if (!canUndo()) return;
+        e.preventDefault();
+        undo();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || (inField && target !== input)) return;
+      if (phase === 'revealed' && (e.key === 'y' || e.key === 'n')) {
+        e.preventDefault();
+        selfAnswer(e.key === 'y');
+      } else if (e.key === 'Enter' && phase === 'result' && !target.matches('input, button, a')) {
+        e.preventDefault();
+        next();
+      }
+    };
+
+    renderCard();
+  }
+
+  function reviewsScreen(v) {
+    loadInto(
+      v,
+      () => api('GET', '/api/reviews'),
+      (data) => {
+        // Items whose result is still waiting to be saved are not asked again.
+        const unsaved = new Set([...jobs].map((job) => job.itemId));
+        const items = data.items.filter((item) => !unsaved.has(item.id));
+        if (!items.length) {
+          v.root.append(h('h1', null, 'Reviews'), h('p', null, 'Nothing is due right now.'), h('p', null, h('a', { href: '#/' }, 'Home')));
+          return;
+        }
+        mountQuiz(v, items, 'review');
+      },
+    );
+  }
+
+  // ------------------------------------------------------------------- lessons
+
+  function lessonsScreen(v) {
+    loadInto(
+      v,
+      () => api('GET', '/api/lessons'),
+      (data) => {
+        if (!data.items.length) {
+          v.root.append(h('h1', null, 'Lessons'));
+          if (data.waiting > 0) {
+            v.root.append(
+              h('p', null, `You've reached today's lesson limit. ${data.waiting} still waiting.`),
+              h('p', null, h('a', { href: '#/settings' }, 'Change the limit in settings')),
+            );
+          } else {
+            v.root.append(h('p', null, 'No lessons waiting.'), h('p', null, h('a', { href: '#/add' }, 'Add a word')));
+          }
+          return;
+        }
+        studyBatch(v, data.items);
+      },
+    );
+  }
+
+  function studyBatch(v, items) {
+    const fields = new Map(); // "id:field" -> saver
+    let commits = []; // for the textareas now on screen
+    let index = 0;
+
+    function saver(item, field) {
+      const key = `${item.id}:${field}`;
+      if (!fields.has(key)) {
+        const s = { saved: item[field] || '', draft: item[field] || '' };
+        s.job = createJob(`${field} for ${plainName(item)}`, async () => {
+          while (s.draft !== s.saved) {
+            const sent = s.draft;
+            await api('PATCH', `/api/items/${item.id}`, { [field]: sent });
+            s.saved = sent;
+          }
+        });
+        fields.set(key, s);
+      }
+      return fields.get(key);
+    }
+
+    function noteField(item, field, label) {
+      const s = saver(item, field);
+      const state = h('span', { class: 'muted small', role: 'status' });
+      const area = h('textarea', { rows: '3', value: s.draft, id: `f-${field}` });
+      const update = () => {
+        state.textContent =
+          s.job.status === 'sending' ? 'Saving…' : s.job.status === 'done' ? 'Saved' : s.job.error ? `Not saved: ${s.job.error}` : '';
+      };
+      s.job.listeners.clear();
+      s.job.listeners.add(update);
+      update();
+      const commit = () => {
+        s.draft = area.value;
+        item[field] = s.draft;
+        if (s.draft !== s.saved) s.job.send();
+      };
+      area.addEventListener('blur', commit);
+      commits.push({ commit, dirty: () => area.value !== s.saved });
+      return h('div', { class: 'field' }, h('label', { for: `f-${field}` }, label), area, state);
+    }
+
+    const flush = () => commits.forEach((c) => c.commit());
+    v.cleanups.push(flush);
+    v.dirty = () => commits.some((c) => c.dirty());
+
+    document.body.classList.add('in-session');
+
+    function slide() {
+      flush();
+      commits = [];
+      const item = items[index];
+      const end = index === items.length - 1;
+      const back = h('button', { type: 'button', disabled: index === 0, onclick: () => go(-1) }, 'Back');
+      const forward = h('button', { type: 'button', class: 'primary', onclick: () => go(1) }, end ? 'Start quiz' : 'Next');
+      v.root.replaceChildren(
+        h('h1', { class: 'visually-hidden' }, 'Lessons'),
+        h(
+          'div',
+          { class: 'panel bleed first', 'data-kind': item.kind },
+          quizTop(barFill(index + 1, items.length), h('span', { class: 'progress' }, `${index + 1} of ${items.length}`)),
+          h('div', { class: 'card' }, squares(item, true), h('span', { class: 'kind' }, capital(KIND_LABEL[item.kind]))),
+        ),
+        h('div', { class: 'tools' }, speakButton(item) || ''),
+        itemFacts(item),
+        noteField(item, 'mnemonic', 'My mnemonic'),
+        noteField(item, 'note', 'My note'),
+        h('div', { class: 'row spread' }, back, forward),
+      );
+      window.scrollTo(0, 0);
+      forward.focus({ preventScroll: true });
+    }
+
+    function go(step) {
+      if (index + step >= items.length) {
+        flush();
+        commits = [];
+        v.dirty = null;
+        mountQuiz(v, items, 'lesson');
+        return;
+      }
+      index = Math.max(0, index + step);
+      slide();
+    }
+
+    v.onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input, textarea, select')) return;
+      if (e.key === 'ArrowRight' && index < items.length - 1) go(1);
+      else if (e.key === 'ArrowLeft' && index > 0) go(-1);
+    };
+
+    slide();
+  }
+
+  // --------------------------------------------------------------------- items
+
+  const itemFilter = { q: '', kind: '', stage: '' };
+
+  function itemsScreen(v) {
+    let shown = 0;
+    let request = 0;
+    let timer = null;
+
+    const search = h('input', {
+      type: 'search',
+      value: itemFilter.q,
+      placeholder: 'Characters, reading or meaning',
+      'aria-label': 'Search items',
+      autocomplete: 'off',
+      autocapitalize: 'none',
+      autocorrect: 'off',
+      spellcheck: 'false',
+    });
+    const select = (label, key, options) => {
+      const el = h(
+        'select',
+        { 'aria-label': label },
+        h('option', { value: '' }, `All ${label.toLowerCase()}s`),
+        options.map(([value, text]) => h('option', { value }, text)),
+      );
+      el.value = itemFilter[key];
+      el.addEventListener('change', () => {
+        itemFilter[key] = el.value;
+        load(true);
+      });
+      return el;
+    };
+    const count = h('p', { class: 'muted small', role: 'status' });
+    const list = h('ul', { class: 'items' });
+    const more = h('button', { type: 'button', hidden: true, onclick: () => load(false) }, 'Load more');
+
+    v.root.append(
+      h('div', { class: 'row spread' }, h('h1', null, 'Library'), h('a', { class: 'button primary', href: '#/add' }, 'Add a word')),
+      search,
+      h(
+        'div',
+        { class: 'row' },
+        select('Kind', 'kind', Object.entries(KIND_LABEL)),
+        select('Stage', 'stage', STAGE_NAMES.map((s) => [s, capital(s)])),
+      ),
+      count,
+      list,
+      more,
+    );
+
+    const changed = () => {
+      itemFilter.q = search.value;
+      clearTimeout(timer);
+      timer = setTimeout(() => load(true), 250);
+    };
+    search.addEventListener('input', (e) => {
+      if (!e.isComposing) changed();
+    });
+    search.addEventListener('compositionend', changed);
+    v.cleanups.push(() => clearTimeout(timer));
+
+    async function load(reset) {
+      const mine = ++request;
+      const offset = reset ? 0 : shown;
+      const params = new URLSearchParams({ q: itemFilter.q.trim(), offset: String(offset), limit: '50' });
+      if (itemFilter.kind) params.set('kind', itemFilter.kind);
+      if (itemFilter.stage) params.set('stage', itemFilter.stage);
+      more.disabled = true;
+      let data;
+      try {
+        data = await api('GET', `/api/items?${params}`);
+      } catch (error) {
+        if (mine !== request || !v.alive) return;
+        count.textContent = error.message;
+        more.disabled = false;
+        more.hidden = false;
+        more.textContent = 'Retry';
+        return;
+      }
+      if (mine !== request || !v.alive) return;
+      if (reset) {
+        list.replaceChildren();
+        shown = 0;
+      }
+      list.append(...data.items.map(itemRow));
+      shown += data.items.length;
+      count.textContent = data.total === 1 ? '1 item' : `${data.total} items`;
+      more.disabled = false;
+      more.textContent = 'Load more';
+      more.hidden = shown >= data.total || !data.items.length;
+    }
+
+    load(true);
+  }
+
+  function itemRow(item) {
+    return h(
+      'li',
+      null,
+      h(
+        'a',
+        { href: `#/items/${item.id}` },
+        characters(item, false),
+        h(
+          'span',
+          { class: 'summary' },
+          item.kind === 'vocab' && item.reading ? h('span', { lang: 'ja', class: 'small' }, item.reading) : null,
+          h('span', null, (item.meanings || []).length ? enList(item.meanings.slice(0, 3)) : 'No name yet'),
+          h('span', { class: 'muted small' }, capital(KIND_LABEL[item.kind])),
+        ),
+        stamp(item.stage_name, { label: capital(item.stage_name) }),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------- edit
+
+  const lines = (text) =>
+    text
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  function editScreen(v, id) {
+    loadInto(
+      v,
+      () => api('GET', `/api/items/${encodeURIComponent(id)}`),
+      (item) => renderEditor(v, item),
+    );
+  }
+
+  function renderEditor(v, item, message) {
+    const inputs = {};
+    const field = (key, label, rows, lang, value) => {
+      const attrs = { id: `e-${key}`, lang, value, spellcheck: lang === 'ja' ? 'false' : undefined };
+      const el = rows
+        ? h('textarea', { ...attrs, rows: String(rows) })
+        : h('input', { ...attrs, type: 'text', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off' });
+      inputs[key] = { el, was: value };
+      return h('div', { class: 'field' }, h('label', { for: `e-${key}` }, label), el);
+    };
+
+    function changes() {
+      const patch = {};
+      for (const [key, { el, was }] of Object.entries(inputs)) {
+        if (el.value === was) continue;
+        if (key === 'meanings' || key === 'readings') patch[key] = lines(el.value);
+        else patch[key] = key === 'characters' ? el.value.trim() : el.value;
+      }
+      return patch;
+    }
+
+    const status = h('span', { class: 'muted small', role: 'status' }, message || '');
+    const save = h('button', { type: 'submit', class: 'primary' }, 'Save changes');
+    const form = h(
+      'form',
+      null,
+      field('characters', item.characters ? 'Characters' : 'Characters (none yet, fill in if you like)', 0, 'ja', item.characters || ''),
+      field('meanings', 'Meanings, one per line', 3, 'en', (item.meanings || []).join('\n')),
+      field('readings', 'Readings, one per line', 3, 'ja', (item.readings || []).join('\n')),
+      field('mnemonic', 'My mnemonic', 3, undefined, item.mnemonic || ''),
+      field('note', 'My note', 3, undefined, item.note || ''),
+      field('context', 'Example sentence', 2, 'ja', item.context || ''),
+      h('div', { class: 'row' }, save, status),
+    );
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const patch = changes();
+      if (save.disabled) return;
+      if (!Object.keys(patch).length) {
+        status.textContent = 'No changes.';
+        return;
+      }
+      save.disabled = true;
+      status.textContent = 'Saving…';
+      try {
+        const updated = await api('PATCH', `/api/items/${item.id}`, patch);
+        if (v.alive) renderEditor(v, updated, 'Saved.');
+      } catch (error) {
+        status.textContent = error.message;
+        save.disabled = false;
+      }
+    });
+    v.dirty = () => Object.keys(changes()).length > 0;
+
+    const danger = h('div', { class: 'danger' });
+    const askDelete = () => {
+      const problem = h('span', { class: 'error', role: 'alert' });
+      const cancel = h('button', { type: 'button', onclick: () => resting().focus() }, 'Cancel');
+      const confirm = h('button', { type: 'button', class: 'destructive' }, 'Yes, delete it');
+      confirm.addEventListener('click', async () => {
+        confirm.disabled = true;
+        cancel.disabled = true;
+        try {
+          await api('DELETE', `/api/items/${item.id}`);
+          if (v.alive) location.hash = '#/items';
+        } catch (error) {
+          problem.textContent = error.message;
+          confirm.disabled = false;
+          cancel.disabled = false;
+        }
+      });
+      danger.replaceChildren(h('p', null, 'Delete this item and its history? This cannot be undone.'), h('div', { class: 'row' }, confirm, cancel), problem);
+      cancel.focus();
+    };
+    function resting() {
+      const button = h('button', { type: 'button', class: 'destructive', onclick: askDelete }, 'Delete item');
+      danger.replaceChildren(button);
+      return button;
+    }
+    resting();
+
+    const right = (ok, bad) => `${ok || 0} right, ${bad || 0} wrong`;
+    v.root.replaceChildren(
+      h('p', null, h('a', { class: 'button', href: '#/items' }, 'Back to library')),
+      h('h1', { class: 'visually-hidden' }, 'Edit item'),
+      h('div', { class: 'card bleed', 'data-kind': item.kind }, squares(item, true), h('span', { class: 'kind' }, capital(KIND_LABEL[item.kind]))),
+      h('div', { class: 'tools' }, speakButton(item) || ''),
+      facts([
+        ['Stage', `${capital(item.stage_name)} (${item.stage})`],
+        ['Next review', item.stage > 0 && item.stage < 9 ? fmtNext(item.available_at) : null],
+        ['Meaning answers', right(item.meaning_correct, item.meaning_incorrect)],
+        ['Reading answers', item.kind === 'component' ? null : right(item.reading_correct, item.reading_incorrect)],
+        ['Source', item.source],
+        ['Components', partList(item.components)],
+        ['Kanji', partList(item.kanji)],
+        ['Your words with it', partList(item.words)],
+      ]),
+      form,
+      danger,
+    );
+  }
+
+  // ----------------------------------------------------------------------- add
+
+  const addState = { q: '', entries: null };
+
+  function addScreen(v) {
+    let request = 0;
+    let timer = null;
+    const search = h('input', {
+      type: 'search',
+      value: addState.q,
+      placeholder: 'Japanese or English',
+      'aria-label': 'Search the dictionary',
+      autocomplete: 'off',
+      autocapitalize: 'none',
+      autocorrect: 'off',
+      spellcheck: 'false',
+      enterkeyhint: 'search',
+    });
+    const form = h('form', { class: 'row' }, search, h('button', { type: 'submit', class: 'primary' }, 'Search'));
+    const status = h('p', { class: 'muted small', role: 'status' });
+    const results = h('ul', { class: 'entries' });
+    v.root.append(h('h1', null, 'Add a word'), form, status, results);
+
+    async function run() {
+      clearTimeout(timer);
+      const q = search.value.trim();
+      const mine = ++request;
+      addState.q = search.value;
+      if (!q) {
+        addState.entries = null;
+        results.replaceChildren();
+        status.textContent = '';
+        return;
+      }
+      status.textContent = 'Searching…';
+      let data;
+      try {
+        data = await api('GET', `/api/dict/search?q=${encodeURIComponent(q)}`);
+      } catch (error) {
+        if (mine === request && v.alive) status.textContent = error.message;
+        return;
+      }
+      if (mine !== request || !v.alive) return;
+      addState.entries = data.entries;
+      render();
+    }
+
+    function render() {
+      const entries = addState.entries;
+      if (!entries) return;
+      status.textContent = entries.length ? '' : 'No entries found.';
+      results.replaceChildren(...entries.map(entryRow));
+    }
+
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(run, 400);
+    };
+    search.addEventListener('input', (e) => {
+      if (!e.isComposing) later();
+    });
+    search.addEventListener('compositionend', later);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      run();
+    });
+    v.cleanups.push(() => clearTimeout(timer));
+
+    render();
+  }
+
+  function entryRow(entry) {
+    const panel = h('div', { class: 'entry-panel', hidden: true });
+    const toggle = h(
+      'button',
+      { type: 'button', class: 'entry', 'aria-expanded': 'false' },
+      h('span', { class: 'glyph', lang: 'ja' }, rubyNodes(entry.ruby, entry.word, entry.reading)),
+      h(
+        'span',
+        { class: 'summary' },
+        h(
+          'span',
+          null,
+          (entry.senses || [])
+            .slice(0, 2)
+            .map((s) => (s.gloss || []).join(', '))
+            .join('; '),
+        ),
+        h('span', { class: 'muted small' }, [entry.common ? 'common' : null, entry.item_id ? 'already added' : null].filter(Boolean).join(' · ')),
+      ),
+    );
+    toggle.addEventListener('click', () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden && !panel.firstChild) fillEntry(panel, entry);
+    });
+    return h('li', null, toggle, panel);
+  }
+
+  function fillEntry(panel, entry) {
+    const choice = (label, name, values, preferred) => {
+      const all = values && values.length ? values : [preferred];
+      const chosen = all.includes(preferred) ? preferred : all[0];
+      if (all.length === 1) return { node: null, value: () => chosen };
+      const radios = all.map((value) => h('input', { type: 'radio', name: `${name}-${entry.seq}`, value, checked: value === chosen }));
+      return {
+        node: h(
+          'fieldset',
+          null,
+          h('legend', null, label),
+          all.map((value, i) => h('label', { class: 'choice' }, radios[i], h('span', { lang: 'ja' }, value))),
+        ),
+        value: () => radios.find((r) => r.checked).value,
+      };
+    };
+    const word = choice('Written form', 'form', entry.forms, entry.word);
+    const reading = choice('Reading', 'reading', entry.readings, entry.reading);
+    const context = h('textarea', { rows: '2', lang: 'ja', id: `context-${entry.seq}` });
+    const button = h('button', { type: 'button', class: 'primary' }, 'Add to my items');
+    const status = h('p', { class: 'muted small', role: 'status' });
+    const after = h('div');
+    const senses = h(
+      'ol',
+      { class: 'senses' },
+      (entry.senses || []).map((s) =>
+        h(
+          'li',
+          null,
+          (s.gloss || []).join('; '),
+          h('span', { class: 'muted small' }, ` ${[...(s.pos || []), ...(s.misc || [])].join(', ')}`),
+        ),
+      ),
+    );
+
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      status.textContent = 'Adding…';
+      let reply;
+      try {
+        reply = await api('POST', '/api/add', {
+          seq: entry.seq,
+          word: word.value(),
+          reading: reading.value(),
+          context: context.value.trim(),
+        });
+      } catch (error) {
+        status.textContent = error.message;
+        button.disabled = false;
+        return;
+      }
+      button.disabled = false;
+      entry.item_id = reply.item.id;
+      status.replaceChildren(
+        reply.created ? 'Added. ' : 'Already in your items. ',
+        h('a', { href: `#/items/${reply.item.id}` }, 'Open it'),
+      );
+      after.replaceChildren(...kanjiOffer(entry, reply.kanji || []));
+    });
+
+    panel.append(
+      senses,
+      ...[word.node, reading.node].filter(Boolean),
+      h('div', { class: 'field' }, h('label', { for: `context-${entry.seq}` }, 'Example sentence (optional)'), context),
+      button,
+      status,
+      after,
+    );
+    if (entry.item_id) {
+      status.replaceChildren('Already in your items. ', h('a', { href: `#/items/${entry.item_id}` }, 'Open it'));
+    }
+  }
+
+  function kanjiOffer(entry, kanji) {
+    if (!kanji.length) return [];
+    const boxes = kanji.map((k) => h('input', { type: 'checkbox', value: k.characters, checked: !k.have }));
+    const parts = h('input', { type: 'checkbox', checked: true });
+    const button = h('button', { type: 'button' }, 'Add selected kanji');
+    const status = h('p', { class: 'muted small', role: 'status' });
+    const selected = () => boxes.filter((b) => b.checked).map((b) => b.value);
+    const refresh = () => (button.disabled = !selected().length);
+    boxes.forEach((b) => b.addEventListener('change', refresh));
+    refresh();
+
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      status.textContent = 'Adding…';
+      try {
+        const reply = await api('POST', '/api/add-kanji', { kanji: selected(), components: parts.checked });
+        status.textContent = `Added ${reply.created} to lessons, ${reply.existing} already there.`;
+      } catch (error) {
+        status.textContent = error.message;
+      }
+      refresh();
+    });
+
+    return [
+      h(
+        'fieldset',
+        null,
+        h('legend', null, 'Its kanji'),
+        kanji.map((k, i) =>
+          h(
+            'label',
+            { class: 'choice' },
+            boxes[i],
+            h(
+              'span',
+              null,
+              h('b', { lang: 'ja' }, k.characters),
+              ` ${enList((k.meanings || []).slice(0, 3))}`,
+              k.have ? h('span', { class: 'muted small' }, ' (you have it)') : null,
+              (k.components || []).length
+                ? h(
+                    'span',
+                    { class: 'muted small block' },
+                    'Components: ',
+                    h('span', { lang: 'ja' }, k.components.map((c) => (c.have ? `${c.characters} ✓` : c.characters)).join('  ')),
+                  )
+                : null,
+            ),
+          ),
+        ),
+        h('label', { class: 'choice' }, parts, h('span', null, 'Also add components')),
+      ),
+      button,
+      status,
+    ];
+  }
+
+  // ------------------------------------------------------------------ settings
+
+  function settingsScreen(v) {
+    loadInto(
+      v,
+      () => api('GET', '/api/settings'),
+      (settings) => {
+        const number = (id, value, min, max) =>
+          h('input', { id, type: 'number', inputmode: 'numeric', min, max, step: '1', required: true, value: String(value) });
+        const batch = number('batch', settings.lesson_batch, '1', '50');
+        const limit = number('limit', settings.daily_lesson_limit, '0', '1000');
+        const size = number('size', settings.session_size, '0', '1000');
+        const goal = number('goal', settings.daily_goal, '10', '5000');
+        const sound = h('input', { type: 'checkbox', checked: autoplay.get(), onchange: () => autoplay.set(sound.checked) });
+        const status = h('span', { class: 'muted small', role: 'status' });
+        const save = h('button', { type: 'submit', class: 'primary' }, 'Save');
+        const form = h(
+          'form',
+          null,
+          h('div', { class: 'field' }, h('label', { for: 'batch' }, 'Lessons per batch (1 to 50)'), batch),
+          h('div', { class: 'field' }, h('label', { for: 'limit' }, 'Daily lesson limit (0 means no limit)'), limit),
+          h('div', { class: 'field' }, h('label', { for: 'size' }, 'Reviews per round (0 means all that are due)'), size),
+          h('div', { class: 'field' }, h('label', { for: 'goal' }, 'Daily goal in XP (a clean review is 10)'), goal),
+          canSpeak ? h('label', { class: 'choice' }, sound, h('span', null, 'Say words aloud after reading answers (this device, saved at once)')) : null,
+          h('div', { class: 'row' }, save, status),
+        );
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (save.disabled) return;
+          save.disabled = true;
+          status.textContent = 'Saving…';
+          try {
+            const saved = await api('PUT', '/api/settings', {
+              lesson_batch: Number(batch.value),
+              daily_lesson_limit: Number(limit.value),
+              session_size: Number(size.value),
+              daily_goal: Number(goal.value),
+            });
+            batch.value = saved.lesson_batch;
+            limit.value = saved.daily_lesson_limit;
+            size.value = saved.session_size;
+            goal.value = saved.daily_goal;
+            status.textContent = 'Saved.';
+          } catch (error) {
+            status.textContent = error.message;
+          }
+          save.disabled = false;
+        });
+        // The browser's own validation reports out-of-range numbers.
+        v.root.append(h('h1', null, 'Settings'), form);
+      },
+    );
+  }
+
+  // --------------------------------------------------------------------- start
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      // Enter that only confirms an IME conversion must not submit anything.
+      // Safari reports it after compositionend, with keyCode 229.
+      if (e.isComposing || e.keyCode === 229 || e.repeat) {
+        if (!e.target.matches('textarea')) e.preventDefault();
+        return;
+      }
+    }
+    if (view && view.onKey) view.onKey(e);
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (jobs.size || (view && view.dirty && view.dirty())) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  window.addEventListener('hashchange', route);
+  route();
+})();

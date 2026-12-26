@@ -1,0 +1,152 @@
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use kanji_app::{db, dict, items, server, wanikani};
+use std::path::PathBuf;
+
+/// Personal kanji and vocabulary reviews.
+#[derive(Parser)]
+#[command(name = "kanji", version)]
+struct Cli {
+    /// Database file (default: kanji-app/kanji.db in your data folder)
+    #[arg(long, global = true)]
+    db: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Load the EDRDG dictionary files (replaces what was loaded before)
+    ImportDict {
+        /// JMdict_e.gz
+        #[arg(long)]
+        jmdict: Option<PathBuf>,
+        /// kanjidic2.xml.gz
+        #[arg(long)]
+        kanjidic: Option<PathBuf>,
+        /// kradfile; repeat for kradfile2
+        #[arg(long)]
+        krad: Vec<PathBuf>,
+    },
+    /// Import the folder made by export/export_wanikani.py
+    ImportWanikani { folder: PathBuf },
+    /// Add a word from JMdict to your lessons
+    Add {
+        word: String,
+        /// Pick this reading if the word has several
+        #[arg(long)]
+        reading: Option<String>,
+        /// Example sentence
+        #[arg(long, default_value = "")]
+        context: String,
+    },
+    /// Add kanji to your lessons
+    AddKanji {
+        kanji: String,
+        /// Also add their components
+        #[arg(long)]
+        components: bool,
+    },
+    /// Start the web app
+    Serve {
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+        /// Also allow other devices on this network (needs the printed key)
+        #[arg(long)]
+        lan: bool,
+        /// Make a new key, signing out devices that used the old one
+        #[arg(long, requires = "lan")]
+        new_key: bool,
+    },
+    /// Copy the database to a new file (safe while the app is running)
+    Backup { file: PathBuf },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let path = cli.db.unwrap_or_else(db::default_path);
+    let mut conn = db::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    match cli.cmd {
+        Cmd::ImportDict {
+            jmdict,
+            kanjidic,
+            krad,
+        } => {
+            if jmdict.is_none() && kanjidic.is_none() && krad.is_empty() {
+                bail!("give at least one of --jmdict, --kanjidic, --krad (see README for download links)");
+            }
+            for f in jmdict.iter().chain(&kanjidic).chain(&krad) {
+                if !f.is_file() {
+                    bail!("{} not found; see README for download links", f.display());
+                }
+            }
+            if let Some(f) = jmdict {
+                println!("JMdict: {} words", dict::import_jmdict(&mut conn, &f)?);
+            }
+            if let Some(f) = kanjidic {
+                println!("KANJIDIC2: {} kanji", dict::import_kanjidic(&mut conn, &f)?);
+            }
+            if !krad.is_empty() {
+                let files: Vec<_> = krad.iter().map(|p| p.as_path()).collect();
+                println!(
+                    "KRADFILE: {} kanji",
+                    dict::import_kradfile(&mut conn, &files)?
+                );
+            }
+        }
+        Cmd::ImportWanikani { folder } => {
+            println!("{}", wanikani::import(&mut conn, &folder, db::now())?)
+        }
+        Cmd::Add {
+            word,
+            reading,
+            context,
+        } => {
+            let entry = dict::best_entry(&conn, &word, reading.as_deref())?
+                .with_context(|| format!("{word} is not in JMdict (have you run import-dict?)"))?;
+            let reading = match reading {
+                Some(r) => r,
+                None => entry
+                    .readings_for(&word)
+                    .first()
+                    .cloned()
+                    .unwrap_or_default(),
+            };
+            let (item, new) =
+                items::add_vocab(&conn, &entry, &word, &reading, &context, db::now())?;
+            let state = if new { "added" } else { "already there" };
+            println!(
+                "{state}: {} {} {}",
+                item.characters,
+                item.reading,
+                item.meanings.join("; ")
+            );
+        }
+        Cmd::AddKanji { kanji, components } => {
+            let list = items::kanji_in(&kanji);
+            if list.is_empty() {
+                bail!("no kanji in {kanji:?}");
+            }
+            for (item, new) in items::add_kanji(&mut conn, &list, components, db::now())? {
+                let state = if new { "added" } else { "already there" };
+                println!(
+                    "{state}: {} {} {}",
+                    item.kind,
+                    item.characters,
+                    item.meanings.join("; ")
+                );
+            }
+        }
+        Cmd::Serve { port, lan, new_key } => {
+            tokio::runtime::Runtime::new()?.block_on(server::serve(conn, port, lan, new_key))?
+        }
+        Cmd::Backup { file } => {
+            if file.exists() {
+                bail!("{} already exists; choose a new file name", file.display());
+            }
+            conn.execute("VACUUM INTO ?1", [file.to_string_lossy()])?;
+            println!("saved {}", file.display());
+        }
+    }
+    Ok(())
+}
