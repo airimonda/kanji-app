@@ -5,9 +5,12 @@ browser, and can be used from a phone on the same Wi-Fi.
 
 ## How it works
 
-- **Levels.** All 2,136 jōyō kanji in 72 levels and six tiers, from Seed
-  (starter) to Forest (expert), each with common words that use its kanji.
-  The order is worked out from KANJIDIC2 and JMdict, so it is this project's own.
+- **Levels.** All 2,136 jōyō kanji in 72 levels, grouped into N5 to N1, each
+  with common words that use its kanji. Every level is a constellation and every
+  kanji is a star in it. Stars get brighter with each stage, and a line lights up
+  when both its kanji reach guru. Each level groups kanji by meaning, such
+  as nature, travel or money, with the most common ones first. The grouping is
+  this project's own, on top of the classes and frequencies in KANJIDIC2.
   The N5 to N1 labels are rough: no official list exists.
 - **Stages.** Items climb from apprentice through guru, master and enlightened to
   burned, with longer waits each time. When a kanji reaches guru, words made only
@@ -69,6 +72,7 @@ browser, and can be used from a phone on the same Wi-Fi.
 | `kanji serve --lan --new-key` | New key, signs out every device |
 | `kanji add 食べる` | Add a word to lessons |
 | `kanji add-kanji 食飲 --components` | Add kanji and their components |
+| `kanji write` | Have Claude write missing mnemonics and example sentences |
 | `kanji backup FILE` | Copy the database to a new file |
 
 The first time you use `--lan`, macOS may ask whether `kanji` can accept
@@ -81,11 +85,20 @@ The database is `~/Library/Application Support/kanji-app/kanji.db`. Use `--db FI
 for another one. To restore a backup, stop the app, delete `kanji.db-wal` and
 `kanji.db-shm` if they exist, and copy the backup over `kanji.db`.
 
+## Claude (optional)
+
+If the [`claude` command](https://claude.com/claude-code) is installed and signed in, `kanji write`
+writes a mnemonic for every item and three example sentences for every kanji and word. New items get
+theirs during the lesson. This sends only the card to Anthropic, never your answers or progress, and
+counts toward your own Claude plan. The
+text is machine-written: a program checks that each sentence contains the item with the right
+reading, but nobody has proofread it. Your own mnemonics and notes are kept separately.
+
 ## Development
 
 ```sh
 cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
-node --test tests/romaji.test.mjs
+node --test tests/*.mjs
 ```
 
 ## Credits

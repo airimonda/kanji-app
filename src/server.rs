@@ -1,8 +1,9 @@
 //! Local web server: embedded UI plus the JSON API.
 
 use crate::course::{self, Course, Progress, TIERS};
-use crate::items::{self, Edit, Filter};
-use crate::{db, dict, game, srs};
+use crate::items::{self, Edit, Filter, SHOWN};
+use crate::llm::{self, Llm};
+use crate::{components, db, dict, game, meaning, srs};
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -24,13 +25,16 @@ pub struct App {
     key: Option<String>,
     /// Built on first use; it only depends on the dictionaries.
     course: OnceLock<Course>,
+    /// The `claude` command, if it is installed.
+    llm: Option<Llm>,
 }
 
 type Shared = State<Arc<App>>;
 
 impl App {
-    pub fn new(conn: Connection, key: Option<String>) -> Arc<App> {
+    pub fn new(conn: Connection, key: Option<String>, llm: Option<Llm>) -> Arc<App> {
         Arc::new(App {
+            llm,
             conn: Mutex::new(conn),
             key,
             course: OnceLock::new(),
@@ -116,6 +120,13 @@ pub fn router(app: Arc<App>) -> Router {
                 include_str!("../static/romaji.js"),
             ),
         )
+        .route(
+            "/stars.js",
+            file(
+                "text/javascript; charset=utf-8",
+                include_str!("../static/stars.js"),
+            ),
+        )
         .route("/api/summary", get(summary))
         .route("/api/reviews", get(reviews))
         .route("/api/answer", post(answer))
@@ -129,6 +140,7 @@ pub fn router(app: Arc<App>) -> Router {
             get(get_item).patch(edit_item).delete(delete_item),
         )
         .route("/api/items/{id}/synonym", post(add_synonym))
+        .route("/api/items/{id}/write", post(write_text))
         .route("/api/dict/search", get(search))
         .route("/api/add", post(add))
         .route("/api/add-kanji", post(add_kanji))
@@ -280,7 +292,9 @@ async fn summary(State(app): Shared) -> Api {
     let mut stages =
         json!({"lesson":0,"apprentice":0,"guru":0,"master":0,"enlightened":0,"burned":0});
     let mut kinds = json!({"component":0,"kanji":0,"vocab":0});
-    let mut st = conn.prepare("SELECT stage, kind, count(*) FROM item GROUP BY stage, kind")?;
+    let mut st = conn.prepare(&format!(
+        "SELECT stage, kind, count(*) FROM item WHERE {SHOWN} GROUP BY stage, kind"
+    ))?;
     let rows = st.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -301,7 +315,7 @@ async fn summary(State(app): Shared) -> Api {
     let first = now - now.rem_euclid(3600) + 3600;
     let mut counts = [0i64; 24];
     let mut st = conn.prepare(
-        "SELECT available_at FROM item WHERE stage BETWEEN 1 AND 8 AND available_at > ?1 AND available_at <= ?2",
+        &format!("SELECT available_at FROM item WHERE stage BETWEEN 1 AND 8 AND available_at > ?1 AND available_at <= ?2 AND {SHOWN}"),
     )?;
     for t in st.query_map([now, first + 23 * 3600], |r| r.get::<_, i64>(0))? {
         // Bucket i holds the reviews that arrive up to first + i hours.
@@ -318,7 +332,7 @@ async fn summary(State(app): Shared) -> Api {
         })
         .collect();
     let next: Option<i64> = conn.query_row(
-        "SELECT min(available_at) FROM item WHERE stage BETWEEN 1 AND 8 AND available_at > ?1",
+        &format!("SELECT min(available_at) FROM item WHERE stage BETWEEN 1 AND 8 AND available_at > ?1 AND {SHOWN}"),
         [now],
         |r| r.get(0),
     )?;
@@ -373,13 +387,49 @@ struct Answer {
 }
 
 async fn answer(State(app): Shared, Json(a): Json<Answer>) -> Api {
-    let item = items::get(&app.db(), a.id)?.ok_or_else(not_found)?;
+    let conn = app.db();
+    let item = items::get(&conn, a.id)?.ok_or_else(not_found)?;
     let (verdict, accepted) = match a.part.as_str() {
-        "meaning" => (srs::check_meaning(&a.answer, &item.meanings), item.meanings),
+        "meaning" => (meaning::check(&conn, &item, &a.answer)?, item.meanings),
         "reading" => (srs::check_reading(&a.answer, &item.readings), item.readings),
         _ => return Err(anyhow::anyhow!("part must be meaning or reading").into()),
     };
     Ok(Json(json!({ "verdict": verdict, "accepted": accepted })))
+}
+
+fn claude(app: &App) -> Result<Llm, ApiError> {
+    app.llm.clone().ok_or_else(|| {
+        let text = "this needs the claude command (Claude Code) on the Mac that runs the app";
+        ApiError(StatusCode::NOT_IMPLEMENTED, text.into())
+    })
+}
+
+/// Claude's trouble is not the caller's fault.
+fn upstream(e: anyhow::Error) -> ApiError {
+    ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+}
+
+async fn write_text(State(app): Shared, Path(id): Path<i64>) -> Api {
+    let llm = claude(&app)?;
+    let brief = {
+        let conn = app.db();
+        llm::brief(&conn, &items::get(&conn, id)?.ok_or_else(not_found)?, true)?
+    };
+    let job = move || -> Result<_> {
+        let mut last = anyhow::anyhow!("no text");
+        for _ in 0..2 {
+            match llm::write(&llm, std::slice::from_ref(&brief))?.pop() {
+                Some(Ok(draft)) => return Ok((brief, draft)),
+                Some(Err(e)) => last = e,
+                None => {}
+            }
+        }
+        Err(last)
+    };
+    let (brief, draft) = tokio::task::spawn_blocking(job).await?.map_err(upstream)?;
+    let conn = app.db();
+    llm::save(&conn, &brief, &draft)?;
+    item_json(&conn, items::get(&conn, id)?)
 }
 
 #[derive(Deserialize)]
@@ -425,7 +475,7 @@ async fn grade(State(app): Shared, Json(g): Json<Grade>) -> Api {
     {
         out["unlocked"] = json!(course::unlock_words(&mut conn, course, now)?);
         if !before && passed(&conn)? {
-            out["level_passed"] = json!({ "level": level + 1, "name": course.name(level) });
+            out["level_passed"] = json!({ "level": level + 1, "name": course.figure(level).0 });
         }
     }
     Ok(Json(out))
@@ -449,7 +499,11 @@ async fn undo(State(app): Shared, Json(u): Json<Undo>) -> Api {
 
 async fn lessons(State(app): Shared) -> Api {
     let conn = app.db();
-    let waiting = items::count(&conn, "SELECT count(*) FROM item WHERE stage = 0", [])?;
+    let waiting = items::count(
+        &conn,
+        &format!("SELECT count(*) FROM item WHERE stage = 0 AND {SHOWN}"),
+        [],
+    )?;
     let left = lessons_left(&conn, db::now())?.map_or(waiting, |l| l.min(waiting));
     let batch = setting(&conn, "lesson_batch")?;
     let list = views(&conn, items::lessons(&conn, batch.min(left))?)?;
@@ -485,9 +539,13 @@ async fn levels(State(app): Shared) -> Api {
     let progress = Progress::load(&conn)?;
     let mut tiers = Vec::new();
     for (t, tier) in TIERS.iter().enumerate() {
-        let levels: Vec<course::Status> = (0..course.levels.len())
+        let levels: Vec<Value> = (0..course.levels.len())
             .filter(|i| course.levels[*i].tier == t)
-            .map(|i| progress.status(course, i))
+            .map(|i| {
+                let kanji = course.levels[i].kanji.iter();
+                let stages: Vec<_> = kanji.map(|k| progress.kanji(k).map(|k| k.stage)).collect();
+                json!({ "status": progress.status(course, i), "stages": stages })
+            })
             .collect();
         tiers.push(json!({
             "name": tier.name, "difficulty": tier.difficulty,
@@ -526,10 +584,37 @@ async fn level_detail(State(app): Shared, Path(level): Path<usize>) -> Api {
             "id": known.map(|k| k.id), "stage": known.map(|k| k.stage),
         }));
     }
+    // How much of the whole JLPT group is at guru.
+    let group = course.group(index);
+    let names = |words: bool| -> Vec<&str> {
+        let levels = group.iter().map(|i| &course.levels[*i]);
+        if words {
+            levels
+                .flat_map(|l| l.words.iter().map(|w| w.word.as_str()))
+                .collect()
+        } else {
+            levels
+                .flat_map(|l| l.kanji.iter().map(String::as_str))
+                .collect()
+        }
+    };
+    let (all_kanji, all_words) = (names(false), names(true));
+    let known_kanji = all_kanji
+        .iter()
+        .filter(|k| progress.kanji(k).is_some_and(|k| k.passed));
+    let known_words = all_words
+        .iter()
+        .filter(|w| progress.word(w).is_some_and(|w| w.passed));
     let tier = &TIERS[l.tier];
     Ok(Json(json!({
         "status": progress.status(course, index), "tier": tier.name, "difficulty": tier.difficulty,
         "of": course.levels.len(), "kanji": kanji, "words": words,
+        "place": group.iter().position(|i| *i == index).map(|i| i + 1),
+        "group": {
+            "levels": group.len(),
+            "kanji": [known_kanji.count(), all_kanji.len()],
+            "words": [known_words.count(), all_words.len()],
+        },
     })))
 }
 
@@ -757,6 +842,10 @@ fn lan_ip() -> Option<IpAddr> {
 }
 
 pub async fn serve(conn: Connection, port: u16, lan: bool, new_key: bool) -> Result<()> {
+    let named = components::fill_missing(&conn)?;
+    if named > 0 {
+        println!("named {named} components that had no meaning");
+    }
     let key = if lan {
         Some(lan_key(&conn, new_key)?)
     } else {
@@ -782,6 +871,6 @@ pub async fn serve(conn: Connection, port: u16, lan: bool, new_key: bool) -> Res
         None => println!("open http://127.0.0.1:{port}/"),
     }
     println!("press Ctrl-C to stop");
-    axum::serve(listener, router(App::new(conn, key))).await?;
+    axum::serve(listener, router(App::new(conn, key, Llm::find()))).await?;
     Ok(())
 }

@@ -92,6 +92,19 @@ pub fn open(path: &Path) -> Result<Connection> {
             prev          TEXT NOT NULL DEFAULT '{}'
         );
         CREATE INDEX IF NOT EXISTS review_log_item ON review_log(item_id);
+
+        -- Written by Claude (src/llm.rs). Kept apart from item.mnemonic and
+        -- item.context, which are the user's own.
+        CREATE TABLE IF NOT EXISTS study_text (
+            kind       TEXT NOT NULL,
+            characters TEXT NOT NULL,
+            reading    TEXT NOT NULL,
+            mnemonic   TEXT NOT NULL,
+            sentence   TEXT NOT NULL, -- one per line, {漢字|かんじ} marks readings
+            english    TEXT NOT NULL, -- one line per sentence
+            PRIMARY KEY (kind, characters, reading)
+        );
+        DROP TABLE IF EXISTS judged; -- a cache from an earlier version
         "#,
     )?;
     Ok(conn)

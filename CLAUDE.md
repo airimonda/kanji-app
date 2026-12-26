@@ -16,8 +16,10 @@ studying for JLPT N3, and vocabulary is my weak spot.
   content: no meanings lists, mnemonics, hints, radical names, lesson text,
   images, UI or branding. Never scrape wanikani.com.
 - Meanings and readings come from the EDRDG dictionaries (KANJIDIC2, JMdict,
-  KRADFILE). Mnemonics, component names and extra synonyms are mine: I type
-  them in the app, or they come from my own WaniKani study notes in the export.
+  KRADFILE). Component names come from KANJIDIC2 and our own list in
+  `src/components.rs`, never from WaniKani. Mnemonics and example sentences are written by Claude
+  (`src/llm.rs`, table `study_text`) with a prompt that forbids copying any course; my own
+  mnemonics, notes and synonyms are typed in the app and are never overwritten.
 - Credit EDRDG in the README and the app footer: "This app uses the JMdict,
   KANJIDIC2 and KRADFILE dictionary files. These files are the property of the
   Electronic Dictionary Research and Development Group, and are used in
@@ -34,23 +36,34 @@ Milestones 1-7 are done, checked against the real dictionaries (219,569 words,
 Levels, XP and badges were added after the milestones. The owner plans to open-source
 this: never use WaniKani's level lists, colours or names for kinds of items.
 
-UI design: a level is a planted plot of manuscript squares, a stage is a kanji stamp
-(新 習 達 匠 悟 済). Stage colours mean stages only; no emoji. Check phone width and dark mode.
+UI design: a level is a constellation, a kanji is a star that gets brighter with its stage,
+and a line is lit when both its kanji are at guru. JLPT levels are skies (a rough match, say so).
+Every level has a meaning theme (`THEMES` in `src/course.rs`), sorted by hand.
+Kanji on the sky stay hidden until tapped, so it never gets crowded. Dark only; rose = next step,
+gold = burned; no emoji. Check phone width. Figures: names in `src/course.rs`, drawings in
+`static/stars.js`, checked by `tests/stars.test.mjs`.
+
+Imported words and kanji without a dictionary meaning are left out of study (`SHOWN` in
+`src/items.rs`), never deleted; library search finds them, and adding a meaning brings them back.
 
 | Path | Contents |
 | --- | --- |
 | `export/export_wanikani.py` | Python stdlib exporter for WaniKani progress. |
-| `src/main.rs` | CLI: import-dict, import-wanikani, add, add-kanji, serve, backup. |
+| `src/llm.rs` | Runs the owner's `claude` command to write mnemonics and sentences. |
+| `src/anchors.rs` | One fixed picture word per on'yomi, for mnemonics. |
+| `src/meaning.rs` | Checks typed meanings, generously and offline. |
+| `src/main.rs` | CLI: import-dict, import-wanikani, add, add-kanji, serve, write, backup. |
 | `src/db.rs` | SQLite schema, `open()`, meta helpers. |
 | `src/dict.rs` | EDRDG importers, lookups and word search. |
 | `src/items.rs` | Study items: due, grade, undo, lessons, add, list, edit. |
+| `src/components.rs` | English names for components; fills in unnamed ones when the app starts. |
 | `src/course.rs` | 72-level course built from the dictionaries; opening levels, unlocking words. |
 | `src/game.rs` | XP, streak, badges, activity; derived from the review log, never stored. |
 | `src/wanikani.rs` | Export import. Progress made in this app wins over a re-import. |
 | `src/server.rs` | axum routes, access guard, settings, LAN key. |
 | `src/srs.rs`, `src/kana.rs` | Stages, grading, answer checks; kana helpers, furigana. |
 | `static/` | Browser UI, embedded in the binary (rebuild after editing). |
-| `tests/` | `app.rs` (import + API), `dict_import.rs`, `romaji.test.mjs` (node). |
+| `tests/` | `app.rs` (import + API), `dict_import.rs`, `romaji.test.mjs` and `stars.test.mjs` (node). |
 
 ## Suggested architecture
 
@@ -100,11 +113,28 @@ Don't commit these files. Add them to `.gitignore`.
   Round the next review down to the hour.
 - Grading: no wrong answers moves up one stage. Otherwise drop `ceil(wrong/2)` stages,
   doubled at stage 5 and above, never below 1.
-- Meaning check: normalised, small typos are "close" (shake the box, don't mark wrong).
+- Meaning check (generous): word forms, longer wordings, typos that aren't real words, every
+  dictionary sense, and synonyms (glosses JMdict lists side by side) are all correct. A typo that
+  is another real word ("night" for "light") is "close": shake the box, don't mark wrong.
   Reading check: exact in hiragana (katakana normalised).
 - Vocab and kanji ask meaning and reading; components ask meaning only. An item with no
   accepted answers (for example an imported radical I haven't named yet) is self-graded:
   show it, reveal, then I press "knew it" or "didn't".
+
+## Claude (`src/llm.rs`)
+
+- Optional: without `claude` in PATH everything else works. No API key in this app.
+- Claude never checks answers (tried and dropped, the owner prefers a local check). See
+  `src/meaning.rs`.
+- A mnemonic is a hook line, `**shoe mats** (しゅうまつ) = **weekend**`, how the shape looks (kanji),
+  and one silly sentence where the sound causes the meaning. The owner found longer jokes hard to
+  remember. `src/anchors.rs` fixes one English word per on'yomi, the same on every card.
+  Text without a hook line is from before that and is rewritten by `kanji write`.
+- Three example sentences per kanji and word (`SENTENCES`); components only get a mnemonic.
+- `kanji write` fills in missing text in batches; a lesson asks for its own if it is missing.
+- Every draft is checked by code before it is saved: the item is in the sentence, read the right
+  way, and every kanji has furigana. Bad drafts are tried again.
+- Never hold the database lock while Claude is working. Tests use a fake `claude` script.
 
 ## WaniKani export format (from `export/export_wanikani.py`)
 

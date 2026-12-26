@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use kanji_app::{db, dict, items, server, wanikani};
+use kanji_app::{components, db, dict, items, llm, server, wanikani};
 use std::path::PathBuf;
 
 /// Personal kanji and vocabulary reviews.
@@ -57,6 +57,16 @@ enum Cmd {
         /// Make a new key, signing out devices that used the old one
         #[arg(long, requires = "lan")]
         new_key: bool,
+    },
+    /// Have Claude write the mnemonics and example sentences that are missing
+    /// (needs the `claude` command; uses your own Claude plan)
+    Write {
+        /// Stop after this many items
+        #[arg(long, default_value_t = 100_000)]
+        limit: i64,
+        /// Batches written at the same time
+        #[arg(long, default_value_t = 6)]
+        jobs: usize,
     },
     /// Copy the database to a new file (safe while the app is running)
     Backup { file: PathBuf },
@@ -122,12 +132,15 @@ fn main() -> Result<()> {
                 item.meanings.join("; ")
             );
         }
-        Cmd::AddKanji { kanji, components } => {
+        Cmd::AddKanji {
+            kanji,
+            components: with_components,
+        } => {
             let list = items::kanji_in(&kanji);
             if list.is_empty() {
                 bail!("no kanji in {kanji:?}");
             }
-            for (item, new) in items::add_kanji(&mut conn, &list, components, db::now())? {
+            for (item, new) in items::add_kanji(&mut conn, &list, with_components, db::now())? {
                 let state = if new { "added" } else { "already there" };
                 println!(
                     "{state}: {} {} {}",
@@ -139,6 +152,17 @@ fn main() -> Result<()> {
         }
         Cmd::Serve { port, lan, new_key } => {
             tokio::runtime::Runtime::new()?.block_on(server::serve(conn, port, lan, new_key))?
+        }
+        Cmd::Write { limit, jobs } => {
+            let llm = llm::Llm::find().context(
+                "the claude command isn't installed; see https://claude.com/claude-code",
+            )?;
+            components::fill_missing(&conn)?;
+            let (done, total) = llm::write_all(&conn, &llm, limit, jobs)?;
+            println!("wrote {done} of {total}");
+            if done < total {
+                bail!("{} items are left; run it again", total - done);
+            }
         }
         Cmd::Backup { file } => {
             if file.exists() {

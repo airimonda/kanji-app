@@ -5,7 +5,7 @@
 //!   0 = waiting in lessons, 1-4 = apprentice, 5-6 = guru, 7 = master,
 //!   8 = enlightened, 9 = burned (no more reviews).
 
-use crate::kana::{levenshtein, norm_meaning, norm_reading};
+use crate::kana::norm_reading;
 
 pub const BURNED: i64 = 9;
 
@@ -60,42 +60,8 @@ pub enum Verdict {
     Wrong,
 }
 
-pub fn check_meaning(answer: &str, accepted: &[String]) -> Verdict {
-    let a = norm_meaning(answer);
-    if a.is_empty() {
-        return Verdict::Wrong;
-    }
-    let mut close = false;
-    // Dictionary glosses often carry notes, as in "to live on (e.g. a salary)".
-    // Accept the gloss with or without the bracketed part.
-    let forms = accepted
-        .iter()
-        .flat_map(|m| [norm_meaning(m), norm_meaning(&strip_brackets(m))])
-        .filter(|m| !m.is_empty());
-    for m in forms {
-        if m == a {
-            return Verdict::Correct;
-        }
-        let n = m.chars().count();
-        let allowed = if n >= 8 {
-            2
-        } else if n >= 4 {
-            1
-        } else {
-            0
-        };
-        if allowed > 0 && levenshtein(&a, &m) <= allowed {
-            close = true;
-        }
-    }
-    if close {
-        Verdict::Close
-    } else {
-        Verdict::Wrong
-    }
-}
-
-fn strip_brackets(s: &str) -> String {
+/// "to live on (e.g. a salary)" without the note.
+pub fn strip_brackets(s: &str) -> String {
     let mut depth = 0;
     s.chars()
         .filter(|c| match c {
@@ -144,14 +110,6 @@ mod tests {
     }
     #[test]
     fn checking() {
-        let m = vec!["to eat".to_string(), "food".to_string()];
-        assert_eq!(check_meaning("Eat", &m), Verdict::Correct);
-        let m = vec!["mountain".to_string()];
-        assert_eq!(check_meaning("montain", &m), Verdict::Close);
-        let m = vec!["to live on (e.g. a salary)".to_string()];
-        assert_eq!(check_meaning("live on", &m), Verdict::Correct);
-        assert_eq!(check_meaning("", &["(note)".to_string()]), Verdict::Wrong);
-        assert_eq!(check_meaning("x", &["(note)".to_string()]), Verdict::Wrong);
         let r = vec!["タベル".to_string()];
         assert_eq!(check_reading("たべる", &r), Verdict::Correct);
     }

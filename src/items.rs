@@ -1,8 +1,9 @@
 //! Study items: reading, adding, reviewing and editing them.
 
+use crate::components;
 use crate::dict::{self, Entry};
 use crate::kana::{align_ruby, has_kanji, is_all_kana, is_kanji, norm_reading, RubyPart};
-use crate::srs;
+use crate::{llm, srs};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,11 @@ pub struct ItemView {
     pub kanji: Vec<Related>,
     /// Your words that use this kanji.
     pub words: Vec<Related>,
+    /// KANJIDIC2 readings of a kanji: on'yomi in katakana, kun'yomi in hiragana.
+    pub on: Vec<String>,
+    pub kun: Vec<String>,
+    /// Mnemonic and example sentence written by Claude.
+    pub written: Option<llm::StudyText>,
 }
 
 /// Furigana for a word, or an empty list if it needs none or doesn't align.
@@ -119,10 +125,14 @@ pub fn ruby(word: &str, reading: &str) -> Vec<RubyPart> {
 }
 
 pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
-    let mut components = Vec::new();
+    let mut parts_of = Vec::new();
     let mut kanji = Vec::new();
     let mut words = Vec::new();
+    let (mut on, mut kun) = (Vec::new(), Vec::new());
     if item.kind == "kanji" {
+        if let Some(info) = dict::kanji_info(conn, &item.characters)? {
+            (on, kun) = (info.on, info.kun);
+        }
         let mut st = conn.prepare_cached(
             "SELECT * FROM item WHERE kind = 'vocab' AND instr(characters, ?1) > 0
              ORDER BY stage = 0, length(characters), id LIMIT 5",
@@ -140,10 +150,12 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
             });
         }
         for c in dict::components(conn, &item.characters)? {
-            let meanings = find(conn, "component", &c, "")?
-                .map(|i| i.meanings)
-                .unwrap_or_default();
-            components.push(Related {
+            let mut meanings = match find(conn, "component", &c, "")? {
+                Some(i) if !i.meanings.is_empty() => i.meanings,
+                _ => components::names(conn, &c)?,
+            };
+            meanings.truncate(2);
+            parts_of.push(Related {
                 characters: c,
                 meanings,
             });
@@ -172,9 +184,12 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         stage_name: srs::stage_name(item.stage),
         ruby,
         parts: item.parts(),
-        components,
+        components: parts_of,
         kanji,
         words,
+        on,
+        kun,
+        written: llm::text(conn, &item)?,
         item,
     })
 }
@@ -246,7 +261,14 @@ pub fn count(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> Resul
 
 // ---------------------------------------------------------------- reviews
 
-pub const DUE: &str = "stage BETWEEN 1 AND 8 AND available_at <= ?1";
+/// Imported items that can't be asked: words and kanji the dictionaries don't
+/// have, and unnamed components that were only a picture. They are left out
+/// everywhere. Nothing is deleted: adding a meaning brings an item back, and a
+/// search in the library still finds the ones with characters.
+pub const SHOWN: &str = "NOT (source = 'wanikani' AND meanings = '[]'
+    AND (kind <> 'component' OR characters = ''))";
+
+const DUE: &str = "stage BETWEEN 1 AND 8 AND available_at <= ?1";
 
 /// Due items in random order. With a limit, the shakiest (lowest stage) come
 /// first, so a backlog is worked off where it helps most.
@@ -254,7 +276,7 @@ pub fn due(conn: &Connection, now: i64, limit: Option<i64>) -> Result<Vec<Item>>
     query(
         conn,
         &format!(
-            "SELECT * FROM (SELECT * FROM item WHERE {DUE} ORDER BY stage, random() LIMIT ?2)
+            "SELECT * FROM (SELECT * FROM item WHERE {DUE} AND {SHOWN} ORDER BY stage, random() LIMIT ?2)
              ORDER BY random()"
         ),
         [now, limit.unwrap_or(-1)],
@@ -265,10 +287,13 @@ pub fn due(conn: &Connection, now: i64, limit: Option<i64>) -> Result<Vec<Item>>
 pub fn trouble(conn: &Connection, limit: i64) -> Result<Vec<Item>> {
     query(
         conn,
-        "SELECT * FROM item WHERE stage BETWEEN 1 AND 6 AND meaning_incorrect + reading_incorrect >= 3
-         ORDER BY 1.0 * (meaning_incorrect + reading_incorrect)
-                  / (meaning_correct + reading_correct + 2) DESC, id
-         LIMIT ?1",
+        &format!(
+            "SELECT * FROM item WHERE stage BETWEEN 1 AND 6 AND {SHOWN}
+                AND meaning_incorrect + reading_incorrect >= 3
+             ORDER BY 1.0 * (meaning_incorrect + reading_incorrect)
+                      / (meaning_correct + reading_correct + 2) DESC, id
+             LIMIT ?1"
+        ),
         [limit],
     )
 }
@@ -276,7 +301,7 @@ pub fn trouble(conn: &Connection, limit: i64) -> Result<Vec<Item>> {
 pub fn due_count(conn: &Connection, now: i64) -> Result<i64> {
     count(
         conn,
-        &format!("SELECT count(*) FROM item WHERE {DUE}"),
+        &format!("SELECT count(*) FROM item WHERE {DUE} AND {SHOWN}"),
         [now],
     )
 }
@@ -408,10 +433,12 @@ pub fn undo(conn: &mut Connection, log_id: i64) -> Result<Option<Item>> {
 pub fn lessons(conn: &Connection, limit: i64) -> Result<Vec<Item>> {
     query(
         conn,
-        "SELECT * FROM item WHERE stage = 0
-         ORDER BY coalesce(unlocked_at, created_at),
-                  CASE kind WHEN 'component' THEN 0 WHEN 'kanji' THEN 1 ELSE 2 END, id
-         LIMIT ?1",
+        &format!(
+            "SELECT * FROM item WHERE stage = 0 AND {SHOWN}
+             ORDER BY coalesce(unlocked_at, created_at),
+                      CASE kind WHEN 'component' THEN 0 WHEN 'kanji' THEN 1 ELSE 2 END, id
+             LIMIT ?1"
+        ),
         [limit],
     )
 }
@@ -517,10 +544,15 @@ pub fn add_kanji(
         };
         if with_components {
             for c in dict::components(&tx, k)? {
-                // Component names are the user's own, so they start empty.
                 let pair = match find(&tx, "component", &c, "")? {
                     Some(i) => (i, false),
-                    None => (insert(&tx, "component", &c, "", (&[], &[]), "", now)?, true),
+                    None => {
+                        let names = components::names(&tx, &c)?;
+                        (
+                            insert(&tx, "component", &c, "", (&names, &[]), "", now)?,
+                            true,
+                        )
+                    }
                 };
                 if !out.iter().any(|(i, _)| i.id == pair.0.id) {
                     out.push(pair);
@@ -579,9 +611,12 @@ pub fn list(conn: &Connection, f: &Filter) -> Result<(Vec<Item>, i64)> {
     };
     let q = f.q.trim();
     let like = format!("%{}%", dict::like_escape(q));
-    let wher = "stage BETWEEN ?1 AND ?2 AND (?3 = '' OR kind = ?3)
+    let wher = format!(
+        "stage BETWEEN ?1 AND ?2 AND (?3 = '' OR kind = ?3)
+        AND (?4 <> '' OR {SHOWN})
         AND (?4 = '' OR characters LIKE ?5 ESCAPE '\\' OR reading LIKE ?5 ESCAPE '\\'
-             OR readings LIKE ?5 ESCAPE '\\' OR meanings LIKE ?5 ESCAPE '\\')";
+             OR readings LIKE ?5 ESCAPE '\\' OR meanings LIKE ?5 ESCAPE '\\')"
+    );
     let total = count(
         conn,
         &format!("SELECT count(*) FROM item WHERE {wher}"),

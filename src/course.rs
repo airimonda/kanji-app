@@ -1,7 +1,8 @@
-//! The built-in course: every jōyō kanji in 72 levels, grouped into six
-//! difficulty tiers, each level with common words that use its kanji.
+//! The built-in course: every jōyō kanji in 72 levels. Levels belong to tiers
+//! named after JLPT levels (a rough match) and have common words that use their
+//! kanji.
 //!
-//! The order is this project's own. It is worked out from KANJIDIC2 (old JLPT
+//! The grouping by meaning is this project's own, on top of KANJIDIC2 (old JLPT
 //! class, newspaper frequency, stroke count) and JMdict priority tags.
 
 use crate::dict::{self, Entry};
@@ -16,30 +17,405 @@ pub struct Tier {
     pub name: &'static str,
     pub difficulty: &'static str,
     pub about: &'static str,
-    levels: usize,
 }
 
-const fn tier(
-    name: &'static str,
-    difficulty: &'static str,
-    about: &'static str,
-    levels: usize,
-) -> Tier {
+const fn tier(name: &'static str, difficulty: &'static str, about: &'static str) -> Tier {
     Tier {
         name,
         difficulty,
         about,
-        levels,
     }
 }
 
 pub const TIERS: [Tier; 6] = [
-    tier("Seed", "Starter", "roughly N5", 4),
-    tier("Sprout", "Easy", "roughly N4", 6),
-    tier("Leaf", "Medium", "roughly N3", 12),
-    tier("Blossom", "Challenging", "roughly N2", 12),
-    tier("Tree", "Hard", "roughly N1, more common half", 19),
-    tier("Forest", "Expert", "roughly N1, rarer half", 19),
+    tier("N5", "Starter", ""),
+    tier("N4", "Easy", ""),
+    tier("N3", "Medium", ""),
+    tier("N2", "Challenging", ""),
+    tier("N1", "Hard", "More common half"),
+    tier("N1", "Expert", "Rarer half"),
+];
+
+/// The constellation of each level, in English and Japanese. The drawings are
+/// in `static/stars.js`, under the English name.
+const FIGURES: [(&str, &str); 72] = [
+    ("Moon", "月"),
+    ("Tree", "木"),
+    ("House", "家"),
+    ("Book", "本"),
+    ("Dog", "犬"),
+    ("Apple", "林檎"),
+    ("Flower", "花"),
+    ("Shoe", "靴"),
+    ("Car", "車"),
+    ("Bird", "鳥"),
+    ("Rabbit", "兎"),
+    ("Cat", "猫"),
+    ("Fish", "魚"),
+    ("Boat", "舟"),
+    ("Key", "鍵"),
+    ("Hourglass", "砂時計"),
+    ("Crane", "鶴"),
+    ("Lantern", "提灯"),
+    ("Teacup", "茶碗"),
+    ("Umbrella", "傘"),
+    ("Crown", "冠"),
+    ("Sword", "刀"),
+    ("Mushroom", "茸"),
+    ("Owl", "梟"),
+    ("Fox", "狐"),
+    ("Kite", "凧"),
+    ("Whale", "鯨"),
+    ("Bridge", "橋"),
+    ("Snail", "蝸牛"),
+    ("Swan", "白鳥"),
+    ("Acorn", "団栗"),
+    ("Shamisen", "三味線"),
+    ("Candle", "蝋燭"),
+    ("Lighthouse", "灯台"),
+    ("Cherry", "桜桃"),
+    ("Dragonfly", "蜻蛉"),
+    ("Mask", "面"),
+    ("Penguin", "ペンギン"),
+    ("Frog", "蛙"),
+    ("Kettle", "薬缶"),
+    ("Mountain", "山"),
+    ("Compass", "羅針盤"),
+    ("Swallow", "燕"),
+    ("Mitten", "手袋"),
+    ("Harp", "竪琴"),
+    ("Ribbon", "リボン"),
+    ("Butterfly", "蝶"),
+    ("Snowflake", "雪"),
+    ("Torii", "鳥居"),
+    ("Turtle", "亀"),
+    ("Elephant", "象"),
+    ("Scissors", "鋏"),
+    ("Arrow", "矢"),
+    ("Crab", "蟹"),
+    ("Octopus", "蛸"),
+    ("Balloon", "気球"),
+    ("Bee", "蜂"),
+    ("Windmill", "風車"),
+    ("Shell", "貝"),
+    ("Pagoda", "塔"),
+    ("Comb", "櫛"),
+    ("Drum", "太鼓"),
+    ("Anchor", "錨"),
+    ("Deer", "鹿"),
+    ("Star", "星"),
+    ("Dragon", "竜"),
+    ("Feather", "羽"),
+    ("Bell", "鈴"),
+    ("Squid", "烏賊"),
+    ("Snake", "蛇"),
+    ("Fan", "扇"),
+    ("Bow", "弓"),
+];
+
+/// The kanji of each level, by tier and grouped by meaning, in the order of
+/// `FIGURES`. The sorting is this project's own.
+const THEMES: [&[(&str, &str)]; 6] = [
+    &[
+        (
+            "Numbers and time",
+            "日一年十二三時月五四今九八六七午百千半万毎週分円多少",
+        ),
+        (
+            "Nature, food and size",
+            "山川水土木天火花雨魚空気白金電大小高長新古安食飲生",
+        ),
+        (
+            "Places and directions",
+            "国会社店駅道車上下左右中外前後先東西南北入出行来間買",
+        ),
+        (
+            "People, senses and study",
+            "人子女男母父友手目口足耳名学校本書読語話言聞見何立休",
+        ),
+    ],
+    &[
+        (
+            "People, body and health",
+            "民者員自主首体族親弟兄妹姉私頭顔心死病医薬力好悪強弱短太低元不",
+        ),
+        (
+            "Food, shopping and things",
+            "飯茶菜肉味料品物売借貸洗服着作使用切注持代有質特別計重軽同以",
+        ),
+        (
+            "Nature, seasons and colors",
+            "海野田池森林洋春夏秋冬風光朝昼夕夜暑寒黒赤青色銀地明暗鳥牛犬曜",
+        ),
+        (
+            "Town, home and work",
+            "市京都区県町村場所館堂屋家室門院台世界方広住建工業仕働産図事",
+        ),
+        (
+            "Travel and movement",
+            "発通進運転乗送急止起帰去歩走旅近遠動回待集便引開始終早度合",
+        ),
+        (
+            "Study, language and art",
+            "題問答試験研究教文字説英漢習勉写映画歌音楽声紙意思考知理真正",
+        ),
+    ],
+    &[
+        (
+            "People, body and family",
+            "身夫婦児妻彼歳若脳指面性育健療命独優宅様呼迎訪助与神福美愛保効",
+        ),
+        (
+            "Feelings and thinking",
+            "信感情疑想念望観察識認求必要難易苦良可否非確解判決定断実無処由",
+        ),
+        (
+            "Nature and food",
+            "米島原石農葉景港谷候湾岸竹馬河根油園環種流球象深冷果採満消然",
+        ),
+        (
+            "Travel and movement",
+            "連交向線渡移路接登速飛降航寄込返逆過放達橋階席座復配落取受付超",
+        ),
+        (
+            "Place and shape",
+            "部内全側両位置境域辺横形型周央幅細直平点状拡展並戸丸極支張容況",
+        ),
+        (
+            "Time and order",
+            "期続初次昨予末再久未番常在存残旧際段現最限程故完余成活変化換",
+        ),
+        (
+            "Talking and recording",
+            "記報告談述評批講録編号伝辞示表約論査検調申史歴課例第組件参科介",
+        ),
+        (
+            "Money and trade",
+            "済資価利得費収商財値販貿富給経営券額量率算割増減積数賞供客輸蔵",
+        ),
+        (
+            "Work, tools and skill",
+            "機設造製技術具器管装備鉄材職務任労役演劇舞能担専師授修導整構針",
+        ),
+        (
+            "Links and comparison",
+            "相関共和各比差違他類般諸単異適応当基準因的式結係加含除対格補個",
+        ),
+        (
+            "Government and rules",
+            "政議党選制治公総領権府委官局省州王条法規副革改団協案税禁印標欧",
+        ),
+        (
+            "Conflict and danger",
+            "戦軍争武兵勝敗負守防警殺破暴突打投捕追退危害亡反競将責捜失勢被",
+        ),
+    ],
+    &[
+        (
+            "Food and kitchen",
+            "香酒塩焼杯甘乳卵喫湯粉辛麦菓皿蒸脂粒濃毒沸燃箱袋筒包薄豊混械貯",
+        ),
+        (
+            "Body and health",
+            "背血骨臓歯胸腕毛肩腹腰髪肌鼻膚皮胃息痛老康齢疲眠寝汗涙救看吸頂",
+        ),
+        (
+            "Plants, animals and clothes",
+            "植羽草枝咲枯緑黄紅虫猫鳴群畜畑耕綿糸匹角節坂棒灰布衣靴帽帯純",
+        ),
+        (
+            "Sky, weather and time",
+            "星宇宙陽晴雪雲曇暖涼季温熱昇照吹乾燥散煙暮翌晩灯秒昔永途更刻延",
+        ),
+        (
+            "Water, sea and stone",
+            "船陸波浮岩漁砂泉湖浅沈泳氷泥舟貝液湿滴溶鉱銅炭玉底凍掘清浴宝干",
+        ),
+        (
+            "Buildings and places",
+            "宿署庁城庭築居庫寺殿郊壁柱床窓畳軒坊塔板層隅奥裏囲郵駐机占到泊",
+        ),
+        (
+            "Hands and actions",
+            "伸抜押抱触払探折操捨掃拾挟刺塗磨濯拝召戻替埋届詰留絡越束傾遊伺",
+        ),
+        (
+            "Feelings and wishes",
+            "幸喜静善笑願希欲夢悲快悩敬恋泣恥勇忘祈努頼怒志慣精依忙肯承賛珍",
+        ),
+        (
+            "Amount, size and hardness",
+            "倍均億巨枚複厚双片零兆狭測普皆硬軟柔鋭鈍固等較互似輪順了雑列緒",
+        ),
+        (
+            "Art, writing and study",
+            "芸版曲著誌刊像絵筆章詞冊巻簡練級卒徒績訓律才賢覚刷踊符略則令札",
+        ),
+        (
+            "People, custom and money",
+            "婚姓祖孫娘童幼君臣仲紹招礼祭仏祝御貨募勤雇賃預贈貧栄恵荷尊司偉",
+        ),
+        (
+            "Danger and trouble",
+            "険罪停爆乱圧損倒犯汚逃盗恐怖迷困欠誤閉絶震遅荒封叫憎仮許偶",
+        ),
+    ],
+    &[
+        (
+            "Plants and farming",
+            "稲樹桜梅菊杉柳茂華栽培繁芳芝葛牧殖飼稼糧垣縄俵盛拓",
+        ),
+        (
+            "Animals and food",
+            "鹿熊竜亀鶴鯨駒翼釣獲酸糖煮熟腐滋鮮渋尾猛缶瓶豆梨養",
+        ),
+        (
+            "Body and health",
+            "筋傷患診症肝剤脚肺胞眼脈妊胆肥須膨粘麻視障耐屈衰姿冒",
+        ),
+        (
+            "People and character",
+            "我僕己輩姫誕孤稚孝丈仙隣雄俊仁貞士秀哲愚庶威豪顧曽奇朗功践陳遇",
+        ),
+        (
+            "Feelings and mind",
+            "惑焦驚歓慰嫌悔懐慢狂奮憶悟恩誇惨騒慎穏懇誠寛忠励頑慮駄緩秘紛雰",
+        ),
+        (
+            "House and tools",
+            "邸房舎荘棟炉鏡帳架軸鎖枠盤礎壇欄卓冠柄鋼堅鑑隔覆索玄陰斜隠",
+        ),
+        (
+            "Land, water and fire",
+            "丘岳穴沼滝瀬潮浪涯沿源露漏浸没潜漂噴雷炎災壌浄滑崩壊滅烈端臨",
+        ),
+        (
+            "Names of people and places",
+            "沢井岡松阪崎奈埼韓藤佐江沖栃岐阜茨潟津浦郷里街浜郎堀塚亜吉紀跡",
+        ),
+        (
+            "Movement",
+            "離及踏避迫撤還至往巡駆躍遂遭滞距径軌随揺揚墜透逸促催推脱翻徐",
+        ),
+        (
+            "Hands and actions",
+            "提摘振執握控扱掛携挑排抑択把抽披撮擦拍撲拒抵敷据搭掲擁揮削措摩",
+        ),
+        (
+            "Words and sound",
+            "訳弁称請詳唱喚勧諮諭黙稿載聴響諾啓銘唆項誓謝旨薦覧奨尋徹",
+        ),
+        (
+            "Threads and links",
+            "織維縮継緯繊縁綱懸添伴絞繰締括網融渉従貫縦裂系併籍譲誘致析",
+        ),
+        (
+            "Beauty, art and color",
+            "雅飾彩錦紫紋粧輝染彫俳詩句棋淡丹影魅妙趣奏描塾鈴模創彰顕巧博",
+        ),
+        (
+            "Time, degree and state",
+            "微漫激厳緊暫既即唯殊概偏恒虚素密妥甲丁昭態却瞬暇旬隆尽敏為是尚",
+        ),
+        (
+            "Faith and ceremony",
+            "宮宗聖霊鬼魔墓葬喪斎牲犠祥寿慶賀儀典徳祉幻義遺誉斉序興泰粛",
+        ),
+        (
+            "Money and goods",
+            "株債償購貢賠益需銭納託契舗簿倉蓄献酬卸貴裕充剰隻徴棄廃勘騰",
+        ),
+        (
+            "Government and office",
+            "氏統派策閣挙企票盟邦僚宣施援幹衆幕帝皇陛閥郡圏就准遣兼属拠克",
+        ),
+        (
+            "Law and crime",
+            "裁証監審訴憲逮刑罰獄訟廷懲偽詐欺賄拐拘戒範秩免釈倫虐謀陥妨阻脅",
+        ),
+        (
+            "War and weapons",
+            "撃核討攻隊抗塁陣闘弾射銃砲盾剣矢艦敵襲侵旗覇矛勲狙督艇衛護衝奪",
+        ),
+    ],
+    &[
+        (
+            "Food and cooking",
+            "鍋釜炊漬汁醸酵酢酪丼膳餅箸麺煎酎蜜芋飽宴酌串辣臼搾渇穀享",
+        ),
+        (
+            "Body",
+            "髄尿腎掌膜脇腸舌胎肪胴椎唇爪瞳眉股脊膝肢喉肘咽腺顎頰尻牙拳骸貌",
+        ),
+        (
+            "Illness and rest",
+            "疾菌疫癒娠盲窒餓飢吐痢腫痘痩瘍痴痕癖酔剖睡憩嗅唾哺泌醒昧臭窮堪",
+        ),
+        (
+            "Animals and hunting",
+            "虎獣蛇猿羊豚鶏蛍蚊蜂巣狩猟雌跳騎蹴殻斑貪逐蛮蚕踪餌",
+        ),
+        (
+            "Plants and fields",
+            "桑穂芽苗柿桃茎藻穫刈墾畝薪沃采繭芯鎌薫旺朽畔梗萎籠潤",
+        ),
+        (
+            "Land, water and weather",
+            "漠洞堤溝峡峰峠岬礁渓麓崖窟洪渦沙霧嵐虹霜泡澄濁湧孔坑塊堆闇暁濫",
+        ),
+        (
+            "Buildings and home",
+            "棚廊亭寮郭扉瓦塀桟楼呂柵椅枕傘坪栓桁蓋槽隙塞塡宛鉢蔽",
+        ),
+        (
+            "Clothes, jewels and color",
+            "裸袖襟裾巾縫紡紺藍褐朱珠璃瑠璧漆紳履麗艶匂粋扇戴絹繕",
+        ),
+        (
+            "Music, craft and play",
+            "謡琴碁鐘鼓弦笛譜韻詠吟唄伎戯娯玩塑墨陶匠窯鋳楷稽擬賭弄拙眺閑",
+        ),
+        (
+            "Metal, tools and ships",
+            "鉛刃刀弓鍛錬冶硝硫錠鍵磁晶凸凹砕粗斬枢汽帆舶舷旋緻弧剝衡矯勾",
+        ),
+        (
+            "People and family",
+            "嫁伯僧尼翁叔俺奴侍嬢婿嫡婆侶戚誰姻媛某嗣隷儒肖昆賓俗陪卑疎恣",
+        ),
+        (
+            "Virtue and calm",
+            "剛謙潔慈寧恭悦愉睦悠淑篤廉謹摯爽佳朴敢忍褒宜諧遜倹衷傑扶遵赦壮",
+        ),
+        (
+            "Sadness, fear and envy",
+            "嘆憂悼憾哀憤慨恨愁怨嫉妬羨惜慌惧煩慄畏羞憬憧諦嘲傲鬱寂怠惰慕凄",
+        ),
+        (
+            "Words and documents",
+            "呈訂叙抄謄彙喩詮箋閲媒嘱該喝款偵附倣挨拶乞貼錯糾頒瞭暦",
+        ),
+        (
+            "Amount and size",
+            "寸尺斤厘升斗壱弐乙丙又且但幾凡甚僅箇頻累遍冗庸頃旦宵如猶汎寡乏",
+        ),
+        (
+            "Movement and change",
+            "赴搬循垂伏遮迭迅奔挿逓漸罷遡溺頓凝綻捗傍摂拭抹捉捻屯堕耗氾汰勃",
+        ),
+        (
+            "Faith, death and mystery",
+            "邪魂禅墳碑弔棺呪冥訃刹詣妖怪幽謎逝忌禍厄崇奉盆仰弥虞妄曖臆",
+        ),
+        (
+            "Court, rank and tax",
+            "宰藩侯爵勅詔帥尉曹租幣俸璽賜謁賦吏后妃陵遷班轄征鎮唐呉畿那朕羅",
+        ),
+        (
+            "Harm and crime",
+            "殴縛辱伐窃賊拷囚虜殉劾斥罵嚇酷凶毀潰挫拉苛𠮟錮淫賂侮蔑劣醜弊匿",
+        ),
+    ],
 ];
 
 /// Words picked per kanji, and the stage a kanji needs before its words open.
@@ -56,6 +432,7 @@ pub struct Word {
 
 pub struct Level {
     pub tier: usize,
+    pub theme: &'static str,
     pub kanji: Vec<String>,
     pub words: Vec<Word>,
 }
@@ -66,11 +443,21 @@ pub struct Course {
     by_kanji: HashMap<String, usize>,
 }
 
-/// Split `list` into `n` parts whose sizes differ by at most one.
-fn split(list: &[String], n: usize) -> Vec<Vec<String>> {
-    (0..n)
-        .map(|i| list[list.len() * i / n..list.len() * (i + 1) / n].to_vec())
-        .collect()
+/// The tier and theme that teach a kanji. One without a theme (a newer
+/// dictionary may add some) goes to the last theme of its old JLPT class.
+fn place(kanji: &str, jlpt: Option<i64>) -> (usize, usize) {
+    for (tier, themes) in THEMES.iter().enumerate() {
+        if let Some(n) = themes.iter().position(|(_, list)| list.contains(kanji)) {
+            return (tier, n);
+        }
+    }
+    let tier = match jlpt {
+        Some(4) => 0,
+        Some(3) => 1,
+        Some(2) => 3,
+        _ => 5,
+    };
+    (tier, THEMES[tier].len() - 1)
 }
 
 impl Course {
@@ -84,31 +471,18 @@ impl Course {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let pick = |f: fn(Option<i64>) -> bool| -> Vec<String> {
-            rows.iter()
-                .filter(|(_, j)| f(*j))
-                .map(|(k, _)| k.clone())
-                .collect()
-        };
-        let mut middle = pick(|j| j == Some(2));
-        let mut hard = pick(|j| !matches!(j, Some(2..=4)));
-        let upper = middle.split_off(middle.len().div_ceil(2));
-        let expert = hard.split_off(hard.len().div_ceil(2));
-        let groups = [
-            pick(|j| j == Some(4)),
-            pick(|j| j == Some(3)),
-            middle,
-            upper,
-            hard,
-            expert,
-        ];
-
+        let mut parts = THEMES.map(|themes| vec![Vec::new(); themes.len()]);
+        for (kanji, jlpt) in rows {
+            let (tier, n) = place(&kanji, jlpt);
+            parts[tier][n].push(kanji);
+        }
         let mut levels = Vec::new();
-        for (tier, group) in groups.iter().enumerate() {
-            for kanji in split(group, TIERS[tier].levels) {
+        for (tier, parts) in parts.into_iter().enumerate() {
+            for (n, kanji) in parts.into_iter().enumerate() {
                 if !kanji.is_empty() {
                     levels.push(Level {
                         tier,
+                        theme: THEMES[tier][n].0,
                         kanji,
                         words: Vec::new(),
                     });
@@ -209,11 +583,16 @@ impl Course {
         self.by_kanji.get(kanji).copied()
     }
 
-    /// "Seed 1", "Leaf 3" and so on.
-    pub fn name(&self, index: usize) -> String {
-        let tier = self.levels[index].tier;
-        let first = self.levels.iter().position(|l| l.tier == tier).unwrap_or(0);
-        format!("{} {}", TIERS[tier].name, index - first + 1)
+    pub fn figure(&self, index: usize) -> (&'static str, &'static str) {
+        FIGURES[index % FIGURES.len()]
+    }
+
+    /// Indexes of the levels in the same JLPT group.
+    pub fn group(&self, index: usize) -> Vec<usize> {
+        let name = |i: usize| TIERS[self.levels[i].tier].name;
+        (0..self.levels.len())
+            .filter(|i| name(*i) == name(index))
+            .collect()
     }
 }
 
@@ -289,7 +668,9 @@ impl Progress {
         let started = kanji.iter().filter(|k| self.kanji(k).is_some()).count();
         Status {
             level: index + 1,
-            name: course.name(index),
+            name: course.figure(index).0,
+            name_ja: course.figure(index).1,
+            theme: course.levels[index].theme,
             total: kanji.len(),
             known,
             started,
@@ -311,7 +692,10 @@ impl Progress {
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub level: usize,
-    pub name: String,
+    pub name: &'static str,
+    pub name_ja: &'static str,
+    /// What the kanji have in common.
+    pub theme: &'static str,
     pub total: usize,
     pub known: usize,
     pub started: usize,
@@ -366,4 +750,29 @@ pub fn unlock_words(conn: &mut Connection, course: &Course, now: i64) -> Result<
     }
     tx.commit()?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{place, FIGURES, THEMES};
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_themed_kanji_is_in_one_theme() {
+        let all = || THEMES.iter().flat_map(|t| t.iter());
+        let kanji: Vec<char> = all().flat_map(|(_, list)| list.chars()).collect();
+        assert_eq!(kanji.iter().collect::<HashSet<_>>().len(), kanji.len());
+        assert_eq!(kanji.len(), 2136);
+        assert_eq!(all().count(), FIGURES.len());
+        for (name, list) in all() {
+            assert!((25..=31).contains(&list.chars().count()), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_kanji_without_a_theme_is_kept() {
+        assert_eq!(place("人", Some(4)), (0, 3));
+        assert_eq!(place("々", Some(2)), (3, THEMES[3].len() - 1));
+        assert_eq!(place("々", None), (5, THEMES[5].len() - 1));
+    }
 }

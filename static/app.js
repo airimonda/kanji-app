@@ -126,9 +126,9 @@
   const AUTH_MESSAGE =
     'Not signed in. On this device, open the link that "kanji serve --lan" printed (the one with ?key=…), then try again.';
 
-  async function api(method, path, body) {
+  async function api(method, path, body, limit = 20000) {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 20000);
+    const timer = setTimeout(() => abort.abort(), limit);
     let res;
     let data = null;
     try {
@@ -165,43 +165,111 @@
   const STAGE_NAMES = ['lesson', 'apprentice', 'guru', 'master', 'enlightened', 'burned'];
   const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-  // Each stage has a stamp, like the seal on finished work: new, learning,
-  // reached, craftsman, understood, done.
-  const STAMPS = { lesson: '新', apprentice: '習', guru: '達', master: '匠', enlightened: '悟', burned: '済' };
-
-  // Pass `label` only when no text next to the stamp says the same.
-  function stamp(stage, { label, text, extra } = {}) {
-    const attrs = label ? { role: 'img', 'aria-label': label, title: label } : { 'aria-hidden': 'true' };
-    return h('span', { class: `stamp ${extra || ''}`, 'data-stage': stage, lang: 'ja', ...attrs }, text || STAMPS[stage]);
-  }
-
-  // One drawing per group of levels: the plant grows with the difficulty.
-  const PLANTS = {
-    Seed: '<path d="M8 45h44" stroke="#8a4b08"/><path d="M30 45V33"/><path d="M30 34c0-8-6-11-13-11 0 8 5 12 13 11z" fill="#5cc27a"/>',
-    Sprout: '<path d="M8 49h44" stroke="#8a4b08"/><path d="M30 49V22"/><path d="M30 38c-9 1-14-4-14-12 8 0 14 4 14 12zM30 29c9 1 14-4 14-12-8 0-14 4-14 12z" fill="#5cc27a"/>',
-    Leaf: '<path d="M14 48C8 28 22 12 48 11c1 26-14 41-34 37z" fill="#5cc27a"/><path d="M10 53 36 25M23 39V28M27 35h11"/>',
-    Blossom: '<path d="M30 53V34"/><g fill="#ff9e80" stroke="#d3361f"><circle cx="30" cy="14" r="7"/><circle cx="41" cy="22" r="7"/><circle cx="37" cy="34" r="7"/><circle cx="23" cy="34" r="7"/><circle cx="19" cy="22" r="7"/></g><circle cx="30" cy="25" r="5" fill="#ffd23f" stroke="none"/>',
-    Tree: '<path d="M30 54V32M30 44l8-7" stroke="#8a4b08"/><path d="M17 38a10 10 0 0 1-2-19 15 15 0 0 1 29-2 11 11 0 0 1-1 21z" fill="#5cc27a"/>',
-    Forest: '<path d="M18 53V44M42 53V44M30 54V46" stroke="#8a4b08"/><path d="M18 14 7 44h22zM42 14 31 44h22z" fill="#1f8a4c"/><path d="M30 8 17 47h26z" fill="#5cc27a"/>',
-  };
-
-  function plant(tier) {
-    const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    for (const [key, value] of Object.entries({
-      class: 'plant',
-      viewBox: '0 0 60 60',
-      fill: 'none',
-      stroke: '#0c4a32',
-      'stroke-width': '3',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    })) {
-      el.setAttribute(key, value);
-    }
-    el.innerHTML = PLANTS[tier] || PLANTS.Seed; // fixed drawings from this file only
+  function svg(tag, attrs, ...children) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value));
+    el.append(...children.flat(Infinity).filter(Boolean));
     return el;
   }
+
+  // A star gets bigger and brighter with its stage. `size` 1 is a full star.
+  function starShape(stage, x, y, size = 1) {
+    const dot = (r, extra) => svg('circle', { class: extra || 'body', cx: x, cy: y, r: r * size });
+    const spark = (r) => {
+      const [a, b] = [r * size, r * size * 0.2];
+      return svg('path', {
+        class: 'body',
+        d: `M${x} ${y - a}Q${x + b} ${y - b} ${x + a} ${y}Q${x + b} ${y + b} ${x} ${y + a}Q${x - b} ${y + b} ${x - a} ${y}Q${x - b} ${y - b} ${x} ${y - a}z`,
+      });
+    };
+    const parts = {
+      apprentice: () => [dot(3.2)],
+      guru: () => [dot(4.6)],
+      master: () => [spark(8.5)],
+      enlightened: () => [dot(7.5, 'halo'), spark(11)],
+      burned: () => [dot(8.5, 'halo'), spark(12)],
+    }[stage];
+    return svg('g', { class: 'mark', 'data-stage': stage }, parts ? parts() : dot(2.8, 'ring'));
+  }
+
+  // Pass `label` only when no text next to the star says the same.
+  function star(stage, { label, extra } = {}) {
+    const attrs = label ? { role: 'img', 'aria-label': label, title: label } : { 'aria-hidden': 'true' };
+    return h('span', { class: `star ${extra || ''}`, ...attrs }, svg('svg', { viewBox: '-12 -12 24 24' }, starShape(stage, 0, 0)));
+  }
+
+  // The figure of a level, one star per kanji. A line is lit once both its
+  // stars are at guru, so the picture appears as the kanji stick.
+  // `named` maps a star's index to the kanji written next to it.
+  function figure(name, stages, { small, label, named } = {}) {
+    const { points, lines } = Stars.lay(name, stages.length);
+    const groups = stages.map((s) => (s === null ? 'none' : stageName(s)));
+    const lit = (i) => stages[i] !== null && stages[i] >= 5;
+    const line = (cls, [a, b]) => svg('line', { class: cls, x1: points[a][0], y1: points[a][1], x2: points[b][0], y2: points[b][1] });
+    const el = svg(
+      'svg',
+      { class: `figure ${small ? 'mini' : ''}`, viewBox: small ? '-4 -4 108 108' : '-8 -10 116 120', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) },
+      small ? null : lines.map((l) => line('guide', l)),
+      lines.filter(([a, b]) => lit(a) && lit(b)).map((l) => line(stages[l[0]] === 9 && stages[l[1]] === 9 ? 'lit gold' : 'lit', l)),
+      points.map(([x, y], i) =>
+        small ? svg('circle', { class: 'mark dot', 'data-stage': groups[i], cx: x, cy: y, r: lit(i) ? 2.6 : 1.5 }) : starShape(groups[i], x, y, 0.42),
+      ),
+    );
+    if (named) {
+      const middle = points.reduce((sum, p) => sum + p[0], 0) / points.length;
+      for (const [i, text] of named) nameStar(el, points[i], text, middle);
+    }
+    return el;
+  }
+
+  // Writes a kanji beside its star, on the outer side of the figure.
+  function nameStar(el, [x, y], text, middle) {
+    const cx = x + (x < middle ? -11 : 11);
+    const cy = Math.max(-3, Math.min(103, y));
+    const words = svg('text', { x: cx, y: cy + 3.3, 'text-anchor': 'middle', lang: 'ja' });
+    words.textContent = text;
+    const chip = svg('g', { class: 'chip' }, svg('rect', { x: cx - 6.5, y: cy - 6.5, width: 13, height: 13, rx: 4 }), words);
+    el.append(chip);
+    return chip;
+  }
+
+  const kanjiStage = (x) => (x.stage === null ? 'not started' : stageName(x.stage));
+
+  // A level's figure where touching a star shows its kanji. Everything here
+  // is also on the level's page as a list, which the keyboard can reach.
+  function sky(level) {
+    const { status, kanji } = level;
+    const resting = 'Tap a star to see its kanji.';
+    const caption = h('p', { class: 'sky-caption', 'aria-live': 'polite' }, resting);
+    const el = figure(status.name, kanji.map((x) => x.stage), { label: `${status.name}: ${status.known} of ${status.total} kanji at guru` });
+    const { points } = Stars.lay(status.name, kanji.length);
+    let chip = null;
+    let shown = -1;
+    const pick = (e) => {
+      const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(el.getScreenCTM().inverse());
+      let best = -1;
+      let near = 14;
+      points.forEach(([x, y], i) => {
+        const d = Math.hypot(x - at.x, y - at.y);
+        if (d < near) [best, near] = [i, d];
+      });
+      if (best < 0 || best === shown) return;
+      shown = best;
+      if (chip) chip.remove();
+      const x = kanji[best];
+      chip = nameStar(el, points[best], x.characters, 50);
+      const text = [h('b', { lang: 'ja' }, x.characters), ` ${x.meaning || ''}, ${kanjiStage(x)}`];
+      caption.replaceChildren(x.id === null ? h('span', null, text) : h('a', { href: `#/items/${x.id}` }, text));
+    };
+    el.addEventListener('click', pick);
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse') pick(e);
+    });
+    return h('div', { class: 'sky' }, el, caption);
+  }
+
+  // A seal for badges: one kanji in a square.
+  const seal = (text) => h('span', { class: 'seal', lang: 'ja', 'aria-hidden': 'true' }, text);
 
   function stageName(stage) {
     if (stage <= 0) return 'lesson';
@@ -290,10 +358,51 @@
     );
   }
 
+  // On'yomi and kun'yomi for a kanji, otherwise the plain readings.
+  function readingRows(item) {
+    if (item.kind === 'component') return [];
+    if (!(item.on || []).length && !(item.kun || []).length) return [['Readings', jaList(item.readings)]];
+    const list = (values) => ((values || []).length ? jaList(values.map((r) => r.replace('.', '・'))) : null);
+    return [
+      ["On'yomi", list(item.on)],
+      ["Kun'yomi", list(item.kun)],
+    ];
+  }
+
+  // First line: the hook, "**shoe mats** (しゅうまつ) = **weekend**". Then the story.
+  function mnemonic(text) {
+    const bold = (line) => line.split('**').map((part, i) => (i % 2 ? h('strong', null, part) : part));
+    const [hook, ...rest] = text.split('\n');
+    return h('div', { class: 'mnemonic' }, h('p', { class: 'hook' }, bold(hook)), rest.map((line) => h('p', null, bold(line))));
+  }
+
+  function writtenRows(item) {
+    const text = item.written;
+    if (!text) return [];
+    const line = ({ ja, en }) => {
+      const say = ja.map((p) => p.ruby || p.text).join('');
+      return h(
+        'li',
+        null,
+        h('p', { lang: 'ja' }, rubyNodes(ja)),
+        h('p', { class: 'muted' }, en, ' ', canSpeak ? keepFocus(h('button', { type: 'button', class: 'listen', onclick: () => speak(say) }, 'Listen')) : null),
+      );
+    };
+    const examples = text.sentences.length ? h('ul', { class: 'examples' }, text.sentences.map(line)) : null;
+    return [
+      ['Mnemonic', mnemonic(text.mnemonic)],
+      ['Examples', examples],
+    ];
+  }
+
+  // Ask Claude for a mnemonic and an example. Takes about 10 to 20 seconds.
+  const writeText = (item) => api('POST', `/api/items/${item.id}/write`, {}, 180000);
+
   function itemFacts(item) {
     return facts([
       ['Meanings', enList(item.meanings)],
-      ['Readings', item.kind === 'component' ? null : jaList(item.readings)],
+      ...readingRows(item),
+      ...writtenRows(item),
       ['Components', partList(item.components)],
       ['Kanji', partList(item.kanji)],
       ['Your words with it', partList(item.words)],
@@ -334,7 +443,7 @@
     for (let i = 0; i < 60; i++) {
       const bit = h('i');
       bit.style.left = `${Math.random() * 100}%`;
-      bit.style.background = ['#ffd23f', '#ff9e80', '#8edb74', '#7accf6', '#d3361f', '#ffffff'][i % 6];
+      bit.style.background = ['#ffd566', '#ffb7c9', '#fff3d2', '#a79fe0'][i % 4];
       bit.style.animationDelay = `${Math.random() * 0.5}s`;
       bit.style.animationDuration = `${1.6 + Math.random() * 1.4}s`;
       box.append(bit);
@@ -503,21 +612,36 @@
 
         const status = level && level.status;
         const missing = status ? status.needed - status.known : 0;
-        const intro = h(
-          'div',
-          null,
-          status
-            ? h('a', { class: 'lead', href: `#/levels/${status.level}` }, `Level ${status.level} of ${level.of}, ${level.difficulty.toLowerCase()}`)
-            : null,
-          h('h1', null, status ? `${missing} more kanji at guru and this plot is grown` : 'Every plot is grown'),
+        const group = level && level.group;
+        const jlpt = level && level.tier;
+        v.root.append(
           h(
             'div',
-            { class: 'go-row' },
-            go('#/reviews', s.due > 0, s.due ? `Review ${round}` : 'No reviews', reviewSub),
-            go('#/lessons', !s.due && s.lessons > 0 && left > 0, s.lessons ? 'Learn new' : 'No lessons', lessonSub),
+            { class: 'hero' },
+            h(
+              'div',
+              { class: 'hero-title' },
+              status ? h('a', { class: 'lead', href: `#/levels/${status.level}` }, `${jlpt}, level ${level.place} of ${group.levels}`) : null,
+              h('h1', null, status ? [status.name, ' ', h('span', { lang: 'ja' }, status.name_ja)] : 'Every constellation is complete'),
+              status && status.theme ? h('p', { class: 'theme' }, status.theme) : null,
+              status ? h('p', { class: 'muted' }, `${missing} more kanji at guru to complete it`) : null,
+            ),
+            level ? sky(level) : null,
+            h(
+              'div',
+              { class: 'hero-side' },
+              h(
+                'div',
+                { class: 'go-row' },
+                go('#/reviews', s.due > 0, s.due ? `Review ${round}` : 'No reviews', reviewSub),
+                go('#/lessons', !s.due && s.lessons > 0 && left > 0, s.lessons ? 'Learn new' : 'No lessons', lessonSub),
+              ),
+              level
+                ? h('div', { class: 'jlpt' }, meter(`${jlpt} kanji`, ...group.kanji), meter(`${jlpt} words`, ...group.words), h('p', { class: 'muted small' }, 'At guru or higher'))
+                : null,
+            ),
           ),
         );
-        v.root.append(h('div', { class: 'hero bleed first' }, intro, level ? h('div', { class: 'plot-side' }, plot(level.kanji)) : null));
 
         if (s.dictionaries && s.dictionaries.words === 0) {
           v.root.append(
@@ -529,12 +653,12 @@
           h(
             'section',
             null,
-            h('h2', null, 'Your stamps'),
+            h('h2', null, 'Your stars'),
             h(
               'ul',
-              { class: 'stamps' },
+              { class: 'stars' },
               STAGE_NAMES.map((name) =>
-                h('li', null, stamp(name), h('span', null, h('b', null, String((s.stages && s.stages[name]) || 0)), h('span', { class: 'small' }, capital(name)))),
+                h('li', null, star(name), h('span', null, h('b', null, String((s.stages && s.stages[name]) || 0)), h('span', { class: 'small' }, capital(name)))),
               ),
             ),
             h('p', { class: 'muted small' }, `${k.kanji || 0} kanji, ${k.vocab || 0} words and ${k.component || 0} components`),
@@ -547,20 +671,6 @@
           ),
         );
       },
-    );
-  }
-
-  // The kanji of a level as a planted plot: one square each, coloured by stage.
-  function plot(kanji) {
-    return h(
-      'ul',
-      { class: 'plot' },
-      kanji.map((x) => {
-        const stage = x.stage === null ? 'none' : stageName(x.stage);
-        const label = `${x.characters}, ${x.meaning || ''}, ${stage === 'none' ? 'not started' : stage}`;
-        const attrs = { class: 'cell', 'data-stage': stage, lang: 'ja', title: label };
-        return h('li', null, x.id === null ? h('span', attrs, x.characters) : h('a', { ...attrs, href: `#/items/${x.id}`, 'aria-label': label }, x.characters));
-      }),
     );
   }
 
@@ -622,49 +732,58 @@
 
   // -------------------------------------------------------------------- levels
 
+  let skyShown = null; // the JLPT sky last looked at
+
   function levelsScreen(v) {
     v.root.classList.add('wide-page');
     loadInto(
       v,
       () => api('GET', '/api/levels'),
       (data) => {
-        v.root.append(
-          h('h1', null, 'Levels'),
-          h('p', null, 'Bring 90% of a level to guru to pass it. Open any level you like.'),
-        );
-        for (const tier of data.tiers) {
-          v.root.append(
+        const names = [...new Set(data.tiers.map((t) => t.name))];
+        const home = data.tiers.find((t) => t.levels.some((l) => l.status.level === data.current));
+        const body = h('div');
+        const tabs = names.map((name) => h('button', { type: 'button', onclick: () => open(name) }, name));
+
+        function open(name) {
+          skyShown = name;
+          tabs.forEach((tab, i) => tab.setAttribute('aria-pressed', String(names[i] === name)));
+          const tiers = data.tiers.filter((t) => t.name === name && t.levels.length);
+          const all = tiers.flatMap((t) => t.levels);
+          const done = all.filter((l) => l.status.passed).length;
+          body.replaceChildren(
+            h('div', { class: 'row spread sky-head' }, h('h1', null, `${name} sky`), h('span', { class: 'muted' }, `${done} of ${all.length} complete`)),
+            ...tiers.flatMap((t) => [t.about ? h('h2', null, t.about) : '', h('ul', { class: 'sky-map' }, t.levels.map(place))]),
+          );
+        }
+
+        function place({ status: l, stages }) {
+          const now = l.level === data.current;
+          const note = l.passed ? 'Complete' : l.started || l.open ? `${l.known} of ${l.total}` : '';
+          return h(
+            'li',
+            null,
             h(
-              'section',
-              { class: 'tier bleed' },
-              h('div', { class: 'tier-head' }, plant(tier.name), h('div', null, h('h2', null, tier.name), h('span', null, `${tier.difficulty}, ${tier.about}`))),
-              h(
-                'ul',
-                { class: 'level-grid' },
-                tier.levels.map((l) => {
-                  const state = [l.passed && 'passed', l.level === data.current && 'current', l.open && !l.passed && 'open'].filter(Boolean);
-                  return h(
-                    'li',
-                    null,
-                    h(
-                      'a',
-                      {
-                        class: `level ${state.join(' ')}`,
-                        href: `#/levels/${l.level}`,
-                        'aria-label': `Level ${l.level}, ${l.name}, ${l.known} of ${l.total} kanji at guru${state.length ? `, ${state.join(', ')}` : ''}`,
-                      },
-                      h('b', null, String(l.level)),
-                      h('span', null, l.passed ? 'Passed' : `${l.known} of ${l.total}`),
-                      l.passed ? null : h('span', { class: 'meter-track' }, barFill(l.known, l.total)),
-                    ),
-                  );
-                }),
-              ),
+              'a',
+              {
+                class: `${note ? 'begun' : ''} ${now ? 'current' : ''}`,
+                href: `#/levels/${l.level}`,
+                'aria-label': `Level ${l.level}, ${l.name}${l.theme ? `, ${l.theme}` : ''}, ${l.known} of ${l.total} kanji at guru${l.passed ? ', complete' : ''}${now ? ', current level' : ''}`,
+              },
+              figure(l.name, stages, { small: true }),
+              h('span', { class: 'sky-name' }, l.name, ' ', h('span', { lang: 'ja' }, l.name_ja)),
+              l.theme ? h('span', { class: 'small' }, l.theme) : null,
+              h('span', { class: 'small muted' }, note),
             ),
           );
         }
-        const now = v.root.querySelector('.level.current');
-        if (now && data.current > 12) now.scrollIntoView({ block: 'center' });
+
+        open(names.includes(skyShown) ? skyShown : home ? home.name : names[0]);
+        v.root.append(
+          h('div', { class: 'sky-tabs', role: 'group', 'aria-label': 'JLPT level' }, tabs),
+          body,
+          h('p', { class: 'muted small' }, 'A constellation is complete when 90% of its kanji reach guru. Open any level you like. JLPT groups are estimates, because no official list exists.'),
+        );
       },
     );
   }
@@ -679,6 +798,7 @@
         const tile = (kind) => (x) => {
           const stage = x.stage === null ? 'none' : stageName(x.stage);
           const inside = [
+            star(stage),
             h('b', { lang: 'ja' }, x.characters),
             x.reading ? h('span', { class: 'small', lang: 'ja' }, x.reading) : null,
             h('span', { class: 'small' }, x.meaning || ''),
@@ -713,18 +833,19 @@
           h(
             'div',
             { class: 'level-hero bleed' },
-            plant(d.tier),
+            sky(d),
             h(
               'div',
               null,
-              h('span', null, `Level ${s.level} of ${d.of}, ${d.difficulty.toLowerCase()}`),
-              h('h1', null, s.name),
-              meter(s.passed ? 'Passed' : 'Kanji at guru', s.known, s.needed, s.passed ? `${s.known} of ${s.total} at guru` : `${s.known} of ${s.needed} to pass`),
+              h('span', { class: 'muted' }, `${d.tier}, level ${d.place} of ${d.group.levels}`),
+              h('h1', null, s.name, ' ', h('span', { lang: 'ja' }, s.name_ja)),
+              s.theme ? h('p', { class: 'theme' }, s.theme) : null,
+              meter(s.passed ? 'Complete' : 'Kanji at guru', s.known, s.needed, s.passed ? `${s.known} of ${s.total} at guru` : `${s.known} of ${s.needed} to complete it`),
             ),
           ),
           action || '',
           status,
-          h('ul', { class: 'legend' }, STAGE_NAMES.map((n) => h('li', null, stamp(n), capital(n)))),
+          h('ul', { class: 'legend' }, STAGE_NAMES.map((n) => h('li', null, star(n), capital(n)))),
           h('h2', null, `Kanji (${d.kanji.length})`),
           h('ul', { class: 'tiles' }, d.kanji.map(tile('kanji'))),
           h('h2', null, `Words (${d.words.length})`),
@@ -771,7 +892,7 @@
               return h(
                 'li',
                 { class: got ? 'got' : 'todo' },
-                stamp('badge', { text: b.icon }),
+                seal(b.icon),
                 h(
                   'div',
                   null,
@@ -790,7 +911,7 @@
         }
         v.root.append(
           h('p', { class: 'muted small' }, 'Items you miss most. Practice does not change their review times.'),
-          h('ul', { class: 'tiles' }, d.trouble.map((i) => h('li', null, h('a', { class: 'tile', 'data-stage': i.stage_name, href: `#/items/${i.id}` }, h('b', { lang: 'ja' }, plainName(i)), h('span', { class: 'small' }, i.meanings[0] || ''))))),
+          h('ul', { class: 'tiles' }, d.trouble.map((i) => h('li', null, h('a', { class: 'tile', 'data-stage': i.stage_name, title: capital(i.stage_name), href: `#/items/${i.id}` }, star(i.stage_name), h('b', { lang: 'ja' }, plainName(i)), h('span', { class: 'small' }, i.meanings[0] || ''))))),
           h('button', { type: 'button', class: 'primary wide', onclick: () => mountQuiz(v, d.trouble, 'practice') }, `Practice these ${d.trouble.length}`),
         );
       },
@@ -1087,17 +1208,17 @@
         const when = g.to_stage >= 9 ? 'No more reviews' : `Next review ${fmtNext(g.available_at)}`;
         slot.classList.add(up ? 'up' : 'down');
         slot.replaceChildren(
-          stamp(g.stage_name, { extra: `tilt ${job.stamped ? '' : 'press'}` }),
+          star(g.stage_name, { extra: job.shown ? '' : 'press' }),
           h('span', null, h('strong', null, title), when, h('span', { class: 'block' }, `+${g.xp} XP${combo >= 3 ? `, ${combo} right in a row` : ''}`)),
         );
-        job.stamped = true;
+        job.shown = true;
         const news = [];
         if (g.unlocked.length) {
           news.push(h('p', { class: 'unlock' }, 'New words in lessons: ', h('span', { lang: 'ja' }, g.unlocked.join('、'))));
         }
         if (g.level_passed) {
           news.push(
-            h('p', { class: 'level-up' }, `Level ${g.level_passed.level} passed. `, h('a', { href: `#/levels/${g.level_passed.level + 1}` }, 'See the next level')),
+            h('p', { class: 'level-up' }, `Constellation complete: ${g.level_passed.name}. `, h('a', { href: `#/levels/${g.level_passed.level + 1}` }, 'See the next level')),
           );
           if (!job.cheered) confetti();
           job.cheered = true;
@@ -1133,6 +1254,8 @@
           }
         }
       }
+      // Closed at first: it gives away the half that may still come.
+      nodes.push(h('details', { class: 'more' }, h('summary', null, 'Readings, mnemonic, examples'), itemFacts(item)));
       const job = last.job || finish;
       const slot = h('div', { class: 'save-line' });
       if (job) nodes.unshift(slot);
@@ -1287,11 +1410,12 @@
       const name = { review: 'Round', lesson: 'Lesson', practice: 'Practice' }[mode];
       const title = perfect && mode === 'review' ? 'Perfect round' : `${name} done`;
       const gains = made.map((job) => job.result && job.item && { ...job.result, item: job.item }).filter((g) => g && g.to_stage > g.from_stage && stageName(g.from_stage) !== g.stage_name);
+      const art = h('div', { class: 'finish-art' }, star(perfect ? 'burned' : 'enlightened', { extra: 'press' }));
       finished.replaceChildren(
         h(
           'div',
           { class: 'finish-hero bleed first' },
-          stamp('done', { text: perfect ? '優' : '済', extra: 'press' }),
+          art,
           h('h2', null, mode === 'practice' ? title : `${title}, ${xp} XP`),
           h('p', null, `${p.clean} of ${p.finished} without a mistake. Best run: ${bestCombo}.`),
         ),
@@ -1301,12 +1425,12 @@
           ? h(
               'section',
               null,
-              h('h2', null, 'New stamps'),
+              h('h2', null, 'Brighter stars'),
               h(
                 'ul',
                 { class: 'gains' },
                 gains.map((g) =>
-                  h('li', null, h('b', { lang: 'ja' }, plainName(g.item)), h('span', null, enList((g.item.meanings || []).slice(0, 2))), stamp(g.stage_name, { label: capital(g.stage_name) })),
+                  h('li', null, h('b', { lang: 'ja' }, plainName(g.item)), h('span', null, enList((g.item.meanings || []).slice(0, 2))), star(g.stage_name, { label: capital(g.stage_name) })),
                 ),
               ),
             )
@@ -1325,11 +1449,33 @@
             ),
           () => {},
         );
+        showGains(art, gains);
       }
       show('finished');
       document.body.classList.remove('in-session');
       updateControls();
-      again.focus();
+      again.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
+
+    // Swaps the star of the finish screen for the constellation this round
+    // worked on, with the kanji that got brighter. Only decoration as well.
+    async function showGains(art, gains) {
+      try {
+        const passed = made.map((job) => job.result && job.result.level_passed).find(Boolean);
+        const number = passed ? passed.level : ((await api('GET', '/api/summary')).level || { status: {} }).status.level;
+        if (!number) return;
+        const level = await api('GET', `/api/levels/${number}`);
+        const ids = new Set(gains.map((g) => g.item.id));
+        const named = level.kanji.map((x, i) => [i, x]).filter(([, x]) => ids.has(x.id)).slice(0, 4);
+        if (!v.alive || (!named.length && !passed)) return;
+        art.replaceChildren(
+          figure(level.status.name, level.kanji.map((x) => x.stage), { named: new Map(named.map(([i, x]) => [i, x.characters])) }),
+          h('span', null, level.status.name, ' ', h('span', { lang: 'ja' }, level.status.name_ja)),
+        );
+      } catch (error) {
+        // The star stays.
+      }
     }
 
     v.onKey = (e) => {
@@ -1401,6 +1547,7 @@
   function studyBatch(v, items) {
     const fields = new Map(); // "id:field" -> saver
     let commits = []; // for the textareas now on screen
+    const asked = {}; // item id -> Claude's text on its way
     let index = 0;
 
     function saver(item, field) {
@@ -1451,6 +1598,19 @@
       commits = [];
       const item = items[index];
       const end = index === items.length - 1;
+      const written = h('div', null, itemFacts(item));
+      if (!item.written && item.characters) {
+        const note = h('p', { class: 'muted small', role: 'status' }, 'Claude is writing a mnemonic and examples…');
+        written.append(note);
+        asked[item.id] = asked[item.id] || writeText(item);
+        asked[item.id].then(
+          (full) => {
+            item.written = full.written;
+            written.replaceChildren(itemFacts(item));
+          },
+          (error) => (note.textContent = `No mnemonic yet: ${error.message}`),
+        );
+      }
       const back = h('button', { type: 'button', disabled: index === 0, onclick: () => go(-1) }, 'Back');
       const forward = h('button', { type: 'button', class: 'primary', onclick: () => go(1) }, end ? 'Start quiz' : 'Next');
       v.root.replaceChildren(
@@ -1462,7 +1622,7 @@
           h('div', { class: 'card' }, squares(item, true), h('span', { class: 'kind' }, capital(KIND_LABEL[item.kind]))),
         ),
         h('div', { class: 'tools' }, speakButton(item) || ''),
-        itemFacts(item),
+        written,
         noteField(item, 'mnemonic', 'My mnemonic'),
         noteField(item, 'note', 'My note'),
         h('div', { class: 'row spread' }, back, forward),
@@ -1603,7 +1763,7 @@
           h('span', null, (item.meanings || []).length ? enList(item.meanings.slice(0, 3)) : 'No name yet'),
           h('span', { class: 'muted small' }, capital(KIND_LABEL[item.kind])),
         ),
-        stamp(item.stage_name, { label: capital(item.stage_name) }),
+        star(item.stage_name, { label: capital(item.stage_name) }),
       ),
     );
   }
@@ -1705,6 +1865,26 @@
     }
     resting();
 
+    const rewriteNote = h('span', { class: 'muted small', role: 'status' });
+    const rewriteButton = h('button', { type: 'button' }, item.written ? 'Write a new mnemonic and examples' : 'Write a mnemonic and examples');
+    const rewrite = item.characters ? h('div', { class: 'row' }, rewriteButton, rewriteNote) : '';
+    rewriteButton.addEventListener('click', async () => {
+      rewriteButton.disabled = true;
+      rewriteNote.textContent = 'Claude is writing, about 15 seconds…';
+      try {
+        const updated = await writeText(item);
+        if (!v.alive) return;
+        if (v.dirty()) {
+          rewriteNote.textContent = 'Written. Save your changes to see it.';
+          return;
+        }
+        renderEditor(v, updated);
+      } catch (error) {
+        rewriteNote.textContent = error.message;
+        rewriteButton.disabled = false;
+      }
+    });
+
     const right = (ok, bad) => `${ok || 0} right, ${bad || 0} wrong`;
     v.root.replaceChildren(
       h('p', null, h('a', { class: 'button', href: '#/items' }, 'Back to library')),
@@ -1717,10 +1897,13 @@
         ['Meaning answers', right(item.meaning_correct, item.meaning_incorrect)],
         ['Reading answers', item.kind === 'component' ? null : right(item.reading_correct, item.reading_incorrect)],
         ['Source', item.source],
+        ...readingRows(item),
+        ...writtenRows(item),
         ['Components', partList(item.components)],
         ['Kanji', partList(item.kanji)],
         ['Your words with it', partList(item.words)],
       ]),
+      rewrite,
       form,
       danger,
     );

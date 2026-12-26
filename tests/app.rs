@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use kanji_app::{db, dict, items, server, wanikani};
+use kanji_app::{components, db, dict, items, llm, meaning, server, srs, wanikani};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -136,6 +136,111 @@ async fn call(app: &Router, method: &str, path: &str, body: Value) -> (StatusCod
 }
 
 #[test]
+fn imported_words_without_a_meaning_are_left_out() {
+    let t = Temp::new("leftout");
+    let mut conn = t.db();
+    t.export();
+    let now = db::now();
+    wanikani::import(&mut conn, &t.0, now).unwrap();
+    let id = items::by_wk_id(&conn, 4).unwrap().unwrap().id;
+    let has = |list: &[items::Item]| list.iter().any(|i| i.id == id);
+    let find = |q| {
+        let f = items::Filter {
+            q,
+            kind: "",
+            stage: "",
+            limit: 50,
+            offset: 0,
+        };
+        items::list(&conn, &f).unwrap().0
+    };
+    assert!(!has(&items::lessons(&conn, 50).unwrap()));
+    assert!(!has(&find("")));
+    assert!(has(&find("謎語")));
+
+    let set = |sql: &str| conn.execute(sql, [id]).unwrap();
+    set("UPDATE item SET stage = 3, available_at = 1 WHERE id = ?1");
+    let due = items::due_count(&conn, now).unwrap();
+    assert!(!has(&items::due(&conn, now, None).unwrap()));
+
+    // A meaning brings it back.
+    set("UPDATE item SET meanings = '[\"riddle\"]' WHERE id = ?1");
+    assert_eq!(items::due_count(&conn, now).unwrap(), due + 1);
+    assert!(has(&items::due(&conn, now, None).unwrap()));
+    assert!(has(&find("")));
+}
+
+/// A stand-in for the `claude` command that always gives the same answer.
+fn fake_claude(t: &Temp, result: &str) -> llm::Llm {
+    use std::os::unix::fs::PermissionsExt;
+    let reply = json!({"is_error": false, "result": result}).to_string();
+    let file = t.write("reply.json", &reply);
+    let script = format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", file.display());
+    let program = t.write("claude", &script);
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    llm::Llm::new(program)
+}
+
+#[test]
+fn meanings_are_checked_generously() {
+    let t = Temp::new("meaning");
+    let mut conn = t.db();
+    t.export();
+    wanikani::import(&mut conn, &t.0, db::now()).unwrap();
+    let eat = items::by_wk_id(&conn, 3).unwrap().unwrap(); // to eat, dine
+    let check = |answer: &str| meaning::check(&conn, &eat, answer).unwrap();
+    for ok in ["Eat", "eating", "dinning", "dines"] {
+        assert_eq!(check(ok), srs::Verdict::Correct, "{ok}");
+    }
+    for bad in ["", "drink", "not eat"] {
+        assert_eq!(check(bad), srs::Verdict::Wrong, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn claude_writes_study_text() {
+    let t = Temp::new("write");
+    let mut conn = t.db();
+    t.export();
+    wanikani::import(&mut conn, &t.0, db::now()).unwrap();
+    let id = items::by_wk_id(&conn, 3).unwrap().unwrap().id;
+    let claude = fake_claude(
+        &t,
+        r#"[{"id": 0, "sound": "tab", "reading": "たべ", "meaning": "eat", "story": "You eat the tab and then the tin.", "sentences": [
+            {"ja": "{魚|さかな}を{食|た}べる。", "en": "I eat fish."},
+            {"ja": "もう{食|た}べた？", "en": "Did you eat?"},
+            {"ja": "{食|た}べたい。", "en": "I want to eat."}]}]"#,
+    );
+    let app = server::router(server::App::new(conn, None, Some(claude)));
+    let path = format!("/api/items/{id}/write");
+    let (status, i) = call(&app, "POST", &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(i["written"]["sentences"][0]["en"], "I eat fish.");
+    assert_eq!(
+        i["written"]["sentences"][0]["ja"][0],
+        json!({"text": "魚", "ruby": "さかな"})
+    );
+    assert_eq!(i["mnemonic"], "");
+}
+
+#[test]
+fn unnamed_components_get_a_name_to_type() {
+    let t = Temp::new("names");
+    let conn = t.db();
+    conn.execute_batch(
+        "INSERT INTO item(kind, characters, source, created_at) VALUES ('component', '亠', 'wanikani', 1);
+         INSERT INTO item(kind, characters, meanings, created_at) VALUES ('component', '宀', '[\"mine\"]', 1);",
+    )
+    .unwrap();
+    assert_eq!(components::fill_missing(&conn).unwrap(), 1);
+    assert_eq!(components::fill_missing(&conn).unwrap(), 0);
+    let get = |c| items::find(&conn, "component", c, "").unwrap().unwrap();
+    assert_eq!(get("亠").meanings, vec!["lid"]);
+    assert!(!get("亠").parts()[0].self_graded);
+    assert_eq!(get("宀").meanings, vec!["mine"]);
+}
+
+#[test]
 fn import_maps_and_is_idempotent() {
     let t = Temp::new("import");
     let mut conn = t.db();
@@ -146,7 +251,7 @@ fn import_maps_and_is_idempotent() {
     items::add_vocab(&conn, &e, "食べる", "たべる", "毎日食べる。", now).unwrap();
 
     let s = wanikani::import(&mut conn, &t.0, now).unwrap();
-    assert_eq!((s.created, s.updated, s.hidden, s.due), (4, 1, 1, 3));
+    assert_eq!((s.created, s.updated, s.hidden, s.due), (4, 1, 1, 2));
     assert_eq!(s.unmatched, vec!["謎語"]);
 
     let eat = items::by_wk_id(&conn, 3).unwrap().unwrap();
@@ -166,7 +271,13 @@ fn import_maps_and_is_idempotent() {
     let iru = items::by_wk_id(&conn, 5).unwrap().unwrap();
     assert_eq!(iru.meanings, vec!["to be (of animate objects)"]);
     assert_eq!(iru.parts().len(), 1);
-    assert!(items::by_wk_id(&conn, 1).unwrap().unwrap().parts()[0].self_graded);
+    // A component that was only a picture can't be shown, so it stays out.
+    let picture = items::by_wk_id(&conn, 1).unwrap().unwrap();
+    assert!(picture.meanings.is_empty());
+    assert!(!items::due(&conn, now, None)
+        .unwrap()
+        .iter()
+        .any(|i| i.id == picture.id));
 
     // Second run: same items, and progress made here since is kept.
     items::grade(&mut conn, eat.id, 0, 0, now).unwrap().unwrap();
@@ -201,16 +312,16 @@ async fn review_flow() {
     t.export();
     wanikani::import(&mut conn, &t.0, db::now()).unwrap();
     let id = items::by_wk_id(&conn, 3).unwrap().unwrap().id;
-    let app = server::router(server::App::new(conn, None));
+    let app = server::router(server::App::new(conn, None, None));
 
     let (_, s) = call(&app, "GET", "/api/summary", Value::Null).await;
     assert_eq!(
         (&s["due"], &s["lessons"], &s["wk_level"]),
-        (&json!(3), &json!(1), &json!(7))
+        (&json!(2), &json!(0), &json!(7))
     );
     assert_eq!(s["forecast"].as_array().unwrap().len(), 24);
     let (_, r) = call(&app, "GET", "/api/reviews", Value::Null).await;
-    assert_eq!(r["total"], 3);
+    assert_eq!(r["total"], 2);
     let item = r["items"]
         .as_array()
         .unwrap()
@@ -262,7 +373,7 @@ async fn review_flow() {
 #[tokio::test]
 async fn add_learn_edit_delete() {
     let t = Temp::new("add");
-    let app = server::router(server::App::new(t.db(), None));
+    let app = server::router(server::App::new(t.db(), None, None));
 
     let (_, r) = call(&app, "GET", "/api/dict/search?q=eat", Value::Null).await;
     assert_eq!(
@@ -372,11 +483,11 @@ async fn add_learn_edit_delete() {
 #[tokio::test]
 async fn passing_a_level_unlocks_its_words() {
     let t = Temp::new("levels");
-    let app = server::router(server::App::new(t.db(), None));
+    let app = server::router(server::App::new(t.db(), None, None));
     let (_, l) = call(&app, "GET", "/api/levels/1", Value::Null).await;
     assert_eq!(
         (&l["status"]["name"], &l["of"]),
-        (&json!("Seed 1"), &json!(1))
+        (&json!("Moon"), &json!(1))
     );
     assert_eq!(
         (&l["kanji"][0]["stage"], &l["words"][0]["characters"]),
@@ -407,7 +518,7 @@ async fn passing_a_level_unlocks_its_words() {
     let body = json!({"id": id, "meaning_wrong": 0, "reading_wrong": 0});
     let (_, g) = call(&app, "POST", "/api/grade", body).await;
     assert_eq!((&g["xp"], &g["unlocked"]), (&json!(10), &json!(["食べる"])));
-    assert_eq!(g["level_passed"], json!({"level": 1, "name": "Seed 1"}));
+    assert_eq!(g["level_passed"], json!({"level": 1, "name": "Moon"}));
 
     let (_, s) = call(&app, "GET", "/api/summary", Value::Null).await;
     assert_eq!(
@@ -434,7 +545,7 @@ async fn access_rules() {
             .body(Body::empty())
             .unwrap()
     };
-    let local = server::router(server::App::new(t.db(), None));
+    let local = server::router(server::App::new(t.db(), None, None));
     assert_eq!(
         send(&local, get("/api/summary", "host", "evil.example"))
             .await
@@ -446,7 +557,7 @@ async fn access_rules() {
         StatusCode::OK
     );
 
-    let lan = server::router(server::App::new(t.db(), Some("secret".into())));
+    let lan = server::router(server::App::new(t.db(), Some("secret".into()), None));
     assert_eq!(
         send(&lan, get("/", "host", "x")).await.0,
         StatusCode::UNAUTHORIZED

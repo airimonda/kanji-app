@@ -3,7 +3,7 @@
 //! meanings come from the EDRDG dictionaries.
 
 use crate::kana::{is_all_kana, norm_meaning, norm_reading};
-use crate::{db, dict, items, srs};
+use crate::{components, db, dict, items, srs};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 use serde::de::DeserializeOwned;
@@ -123,7 +123,7 @@ impl fmt::Display for Summary {
         } else {
             write!(
                 f,
-                "not found in the dictionaries ({}), self-graded until you add meanings: {}",
+                "not found in the dictionaries ({}), left out until you add meanings: {}",
                 self.unmatched.len(),
                 self.unmatched.join(" ")
             )
@@ -248,7 +248,7 @@ pub fn import(conn: &mut Connection, dir: &Path, now: i64) -> Result<Summary> {
                     };
                 }
             }
-            _ => {}
+            _ => meanings = components::names(&tx, &chars)?,
         }
         if kind != "component" && meanings.is_empty() {
             sum.unmatched.push(chars.clone());
