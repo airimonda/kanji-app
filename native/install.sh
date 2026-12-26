@@ -28,7 +28,8 @@ if [ "$what" != mac ]; then
   phone=$(python3 -c '
 import json
 for d in json.load(open("build/devices.json"))["result"]["devices"]:
-    if d["hardwareProperties"].get("deviceType") == "iPhone" and d["connectionProperties"].get("pairingState") == "paired":
+    h = d["hardwareProperties"]
+    if h.get("deviceType") == "iPhone" and h.get("reality") == "physical" and d["connectionProperties"].get("pairingState") == "paired":
         print(d["identifier"]); break')
   [ -n "$phone" ] || { echo "No paired iPhone found. Connect it by cable and unlock it."; exit 1; }
   xcrun devicectl device install app --device "$phone" "build/dd/Build/Products/Release-iphoneos/Kanji Sky.app" > build/install.log 2>&1 \

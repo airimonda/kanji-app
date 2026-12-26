@@ -154,6 +154,7 @@ Don't commit these files. Add them to `.gitignore`.
 - Building for the iPhone needs the Rust from `rustup`; Homebrew's Rust can't. The Apple team is
   in the untracked `native/Config/Local.xcconfig`. Never commit it.
 - A free Apple account's installs expire after 7 days: run `native/install.sh iphone` again.
+  `native/renew.sh on` does it hourly by launchd when 3 days or less are left; it builds committed `main`.
 - Debug builds take `KANJI_DB`, `KANJI_TEST_CODE` and `KANJI_TEST_PORT` for tests on copies.
 
 ## WaniKani export format (from `export/export_wanikani.py`)

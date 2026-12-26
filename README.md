@@ -102,7 +102,8 @@ cloud and no account. Needs Xcode, `brew install xcodegen rustup` and an Apple I
 Reviews work offline on both. They merge when both apps are open on the same Wi-Fi: every review is
 kept, and for the same item the latest result counts. The Mac app keeps syncing with its window closed,
 until you quit it. With a free Apple account, run `native/install.sh iphone` again within 7 days;
-your progress stays on the phone.
+your progress stays on the phone. Or run `native/renew.sh on` once: your Mac then renews it by
+itself when the iPhone is near (`off` stops that).
 
 ## Claude (optional)
 
