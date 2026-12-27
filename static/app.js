@@ -387,9 +387,8 @@
     return h('div', { class: 'mnemonic' }, text.split('\n').map(line));
   }
 
-  function writtenRows(item) {
-    const text = item.written;
-    if (!text) return [];
+  function exampleList(sentences) {
+    if (!sentences.length) return null;
     const line = ({ ja, en }) => {
       const say = ja.map((p) => p.ruby || p.text).join('');
       return h(
@@ -399,17 +398,71 @@
         h('p', { class: 'muted' }, en, ' ', canSpeak ? keepFocus(h('button', { type: 'button', class: 'listen', onclick: () => speak(say) }, 'Listen')) : null),
       );
     };
-    const examples = text.sentences.length ? h('ul', { class: 'examples' }, text.sentences.map(line)) : null;
+    return h('ul', { class: 'examples' }, sentences.map(line));
+  }
+
+  function writtenRows(item) {
+    const text = item.written;
+    if (!text) return [];
     return [
       ['Mnemonic', mnemonic(text.mnemonic)],
-      ['Examples', examples],
+      ['Examples', exampleList(text.sentences)],
     ];
+  }
+
+  // The lines of a kanji mnemonic (see `mnemonic` in src/llm.rs), taken apart.
+  // Null when the text has another shape.
+  function kanjiSteps(text) {
+    const lines = text.split('\n');
+    const at = lines.findIndex((x) => x.startsWith('**'));
+    const hook = at < 0 ? null : lines[at].match(/^\*\*(.+?)\*\* \((.+?)\) = \*\*(.+)\*\*$/);
+    if (!hook) return null;
+    const [, sound, reading, meaning] = hook;
+    const after = lines.slice(at + 1);
+    if (at === 0) return { sound, reading, meaning, parts: [], looks: after[0] || '', story: after.slice(1).join(' ') };
+    const parts = lines[0].split(' = **')[0].split(' + ').map((x) => x.match(/^(.+) \((.+)\)$/));
+    if (parts.includes(null)) return null;
+    return { sound, reading, meaning, parts: parts.map((x) => ({ name: x[1], shape: x[2] })), looks: lines.slice(1, at).join(' '), story: after.join(' ') };
+  }
+
+  // A kanji in the order it is remembered: what it means, how its parts make
+  // that, how it sounds. Everything to look up is folded away below.
+  function kanjiStudy(item) {
+    const steps = item.kind === 'kanji' && item.written ? kanjiSteps(item.written.mnemonic) : null;
+    if (!steps) return null;
+    const others = (item.meanings || []).filter((x) => x.toLowerCase() !== steps.meaning.toLowerCase());
+    const step = (name, ...content) => h('section', null, h('h2', null, name), content);
+    const fold = (name, content) => (content ? h('details', { class: 'more' }, h('summary', null, name), content) : null);
+    const parts = steps.parts.map((p, i) => [
+      i ? h('span', { class: 'plus' }, '+') : null,
+      h('span', { class: 'part' }, h('b', { lang: 'ja' }, p.shape), p.name),
+    ]);
+    return h(
+      'div',
+      { class: 'study' },
+      h('p', { class: 'means' }, steps.meaning),
+      others.length ? h('p', { class: 'muted' }, `also ${enList(others)}`) : null,
+      step('See it', parts.length ? h('div', { class: 'build' }, parts) : null, h('p', null, steps.looks)),
+      step('Hear it', h('div', { class: 'build' }, readingGuide([steps.reading]), h('span', null, 'sounds like ', h('strong', null, steps.sound))), h('p', null, steps.story)),
+      h(
+        'div',
+        { class: 'folds' },
+        fold('All readings', facts(readingRows(item))),
+        fold('Example sentences', exampleList(item.written.sentences)),
+        fold('Your words with it', partList(item.words)),
+        // The parts above already say this.
+        parts.length ? null : fold('Components', partList(item.components)),
+      ),
+      item.context ? facts([['Context', h('span', { lang: 'ja' }, item.context)]]) : null,
+    );
   }
 
   // Ask Claude for a mnemonic and an example. Takes about 10 to 20 seconds.
   const writeText = (item) => api('POST', `/api/items/${item.id}/write`, {}, 180000);
 
   function itemFacts(item) {
+    const study = kanjiStudy(item);
+    if (study) return study;
     return facts([
       ['Meanings', enList(item.meanings)],
       ...readingRows(item),
@@ -1929,23 +1982,29 @@
       }
     });
 
+    const study = kanjiStudy({ ...item, context: '' }); // the context is in the form
     const right = (ok, bad) => `${ok || 0} right, ${bad || 0} wrong`;
     v.root.replaceChildren(
       h('p', null, h('a', { class: 'button', href: '#/items' }, 'Back to library')),
       h('h1', { class: 'visually-hidden' }, 'Edit item'),
       h('div', { class: 'card bleed', 'data-kind': item.kind }, squares(item, true), h('span', { class: 'kind' }, capital(KIND_LABEL[item.kind]))),
       h('div', { class: 'tools' }, speakButton(item) || ''),
+      study || '',
       facts([
         ['Stage', `${capital(item.stage_name)} (${item.stage})`],
         ['Next review', item.stage > 0 && item.stage < 9 ? fmtNext(item.available_at) : null],
         ['Meaning answers', right(item.meaning_correct, item.meaning_incorrect)],
         ['Reading answers', item.kind === 'component' ? null : right(item.reading_correct, item.reading_incorrect)],
         ['Source', item.source],
-        ...readingRows(item),
-        ...writtenRows(item),
-        ['Components', partList(item.components)],
-        ['Kanji', partList(item.kanji)],
-        ['Your words with it', partList(item.words)],
+        ...(study
+          ? []
+          : [
+              ...readingRows(item),
+              ...writtenRows(item),
+              ['Components', partList(item.components)],
+              ['Kanji', partList(item.kanji)],
+              ['Your words with it', partList(item.words)],
+            ]),
       ]),
       rewrite,
       form,

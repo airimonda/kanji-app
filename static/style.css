@@ -371,3 +371,19 @@ rt { font-size: .32em; }
 .mnemonic p { margin: 0 0 6px; }
 .mnemonic strong { color: var(--rose); }
 .mnemonic .hook { font-size: 1.2rem; }
+
+/* A kanji: meaning, parts, sound, and the rest folded away */
+.study { margin: 18px 0; text-align: left; }
+.study p { margin: 0; }
+.study .means { font-size: 1.9rem; line-height: 1.2; font-weight: 800; color: var(--rose); }
+.study section { margin-top: 26px; font-size: 1.1rem; }
+.study h2 { margin: 0 0 8px; font-size: .875rem; font-weight: 600; color: var(--muted); }
+.build { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.build .guide { margin: 0; }
+.part { display: grid; justify-items: center; min-width: 76px; padding: 8px 12px; border-radius: 14px; background: var(--surface); line-height: 1.3; }
+.part b { font-size: 1.9rem; font-weight: 400; }
+.plus { color: var(--muted); font-size: 1.4rem; }
+.folds { margin-top: 26px; border-top: 1px solid var(--line); }
+.folds .more { margin: 0; border-bottom: 1px solid var(--line); }
+.folds .more[open] { padding-bottom: 14px; }
+.folds .facts { margin: 0; }
