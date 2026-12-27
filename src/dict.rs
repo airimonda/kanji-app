@@ -493,7 +493,7 @@ pub fn components(conn: &Connection, kanji: &str) -> Result<Vec<String>> {
         .optional()?;
     Ok(c.map(|c| {
         let mut out: Vec<String> = Vec::new();
-        for x in c.split_whitespace().filter(|x| *x != kanji) {
+        for x in c.split_whitespace() {
             let x = real_shape(x);
             if x != kanji && !out.iter().any(|o| o == x) {
                 out.push(x.into());

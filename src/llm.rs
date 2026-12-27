@@ -5,7 +5,7 @@
 use crate::items::Item;
 use crate::kana::{is_all_kana, is_kanji, norm_reading, RubyPart};
 use crate::{anchors, components, dict, items};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -238,8 +238,14 @@ fn pieces(conn: &Connection, kanji: &str) -> Result<Vec<Shape>> {
     if small.is_empty() {
         return Ok(Vec::new());
     }
-    let mut shapes: Vec<(String, Vec<String>)> =
-        small.iter().map(|c| (c.clone(), vec![c.clone()])).collect();
+    let mut shapes: Vec<(String, Vec<String>)> = Vec::new();
+    for c in &small {
+        // 舌 in 活 also stands for the 口 and 十 inside it.
+        let mut made_of = dict::components(conn, c)?;
+        made_of.push(c.clone());
+        shapes.push((c.clone(), made_of));
+    }
+    let shapes_in = |list: &[String]| list.iter().filter(|c| !is_stroke(c)).count();
     // Common kanji and the shapes that have a card.
     let all = conn
         .prepare_cached(
@@ -250,9 +256,10 @@ fn pieces(conn: &Connection, kanji: &str) -> Result<Vec<Shape>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for k in all {
         let made_of = dict::components(conn, &k)?;
-        let inside = !made_of.is_empty() && made_of.iter().all(|c| small.contains(c));
+        let inside = made_of.iter().any(|c| !is_stroke(c))
+            && made_of.iter().all(|c| is_stroke(c) || small.contains(c));
         // The same set of components means another whole kanji, not a part.
-        if k != kanji && inside && made_of.len() < small.len() && !small.contains(&k) {
+        if k != kanji && inside && shapes_in(&made_of) < shapes_in(&small) && !small.contains(&k) {
             shapes.push((k, made_of));
         }
     }
@@ -651,6 +658,14 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
     Ok(())
 }
 
+/// Single strokes, which KRADFILE lists for one kanji and not for the next.
+fn is_stroke(component: &str) -> bool {
+    matches!(
+        component,
+        "丨" | "丿" | "一" | "丶" | "亅" | "乚" | "乙" | "𠂉" | "ハ" | "丷" | "亠"
+    )
+}
+
 /// The parts must be in the kanji, have their fixed names and leave out
 /// nothing that can be seen.
 fn check_parts(b: &Brief, d: &Draft) -> Result<()> {
@@ -665,20 +680,7 @@ fn check_parts(b: &Brief, d: &Draft) -> Result<()> {
     }
     let all: HashSet<&String> = b.pieces.iter().flat_map(|s| &s.made_of).collect();
     // The list of components often has a stray stroke or two.
-    let stroke = |c: &str| {
-        matches!(
-            c,
-            "丨" | "丿" | "一" | "丶" | "亅" | "乚" | "𠂉" | "ハ" | "丷" | "亠"
-        )
-    };
-    if let Some(left) = all.iter().find(|c| {
-        !stroke(c)
-            && !covered.contains(c)
-            && !b.pieces.iter().any(|s| {
-                // Part of a chosen shape in another guise (目 in 見 and so on).
-                covered.iter().any(|x| **x == s.shape) && s.made_of.contains(c)
-            })
-    }) {
+    if let Some(left) = all.iter().find(|c| !is_stroke(c) && !covered.contains(c)) {
         bail!("{left} is left out of {}", b.characters);
     }
     Ok(())
@@ -1019,12 +1021,21 @@ pub fn improve(
             })
             .collect();
         let drafts = in_pieces(&asks, 10, jobs, |piece| match write(llm, piece) {
-            Ok(drafts) => drafts.into_iter().map(Result::ok).collect(),
+            Ok(drafts) => drafts,
             Err(e) => {
                 println!("  batch failed: {e:#}");
-                vec![None; piece.len()]
+                piece.iter().map(|_| Err(anyhow!("no answer"))).collect()
             }
         });
+        // Tell the writer next time what was wrong with a draft.
+        let drafts: Vec<Option<Draft>> = drafts
+            .into_iter()
+            .zip(&mut weak)
+            .map(|(d, (_, v))| {
+                d.map_err(|e| v.why = format!("Your last draft was refused: {e:#}"))
+                    .ok()
+            })
+            .collect();
         let new: Vec<(usize, String)> = drafts
             .iter()
             .enumerate()
