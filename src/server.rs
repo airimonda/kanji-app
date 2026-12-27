@@ -3,7 +3,7 @@
 use crate::course::{self, Course, Progress, TIERS};
 use crate::items::{self, Edit, Filter, SHOWN};
 use crate::llm::{self, Llm};
-use crate::{components, db, dict, game, meaning, srs};
+use crate::{components, db, dict, game, meaning, srs, voice};
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -141,6 +141,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/api/items/{id}/synonym", post(add_synonym))
         .route("/api/items/{id}/write", post(write_text))
+        .route("/api/clip", get(clip))
         .route("/api/dict/search", get(search))
         .route("/api/add", post(add))
         .route("/api/add-kanji", post(add_kanji))
@@ -407,6 +408,18 @@ fn claude(app: &App) -> Result<Llm, ApiError> {
 /// Claude's trouble is not the caller's fault.
 fn upstream(e: anyhow::Error) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+}
+
+#[derive(Deserialize)]
+struct Say {
+    say: String,
+}
+
+async fn clip(State(app): Shared, Query(q): Query<Say>) -> Result<Response, ApiError> {
+    match voice::clip(&app.db(), &q.say)? {
+        Some(audio) => Ok(([(header::CONTENT_TYPE, "audio/aac")], audio).into_response()),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "no clip".into())),
+    }
 }
 
 async fn write_text(State(app): Shared, Path(id): Path<i64>) -> Api {

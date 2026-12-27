@@ -51,6 +51,7 @@ Imported words and kanji without a dictionary meaning are left out of study (`SH
 | `export/export_wanikani.py` | Python stdlib exporter for WaniKani progress. |
 | `src/llm.rs` | Runs the owner's `claude` command to write mnemonics and sentences. |
 | `src/anchors.rs` | One fixed picture word per on'yomi, for mnemonics. |
+| `src/voice.rs`, `voice/` | Speech clips by Kokoro: what is missing, storing, sending; the Python part. |
 | `src/meaning.rs` | Checks typed meanings, generously and offline. |
 | `src/main.rs` | CLI: import-dict, import-wanikani, add, add-kanji, serve, write, backup. |
 | `src/db.rs` | SQLite schema, `open()`, meta helpers. |
@@ -129,15 +130,27 @@ Don't commit these files. Add them to `.gitignore`.
 - Optional: without `claude` in PATH everything else works. No API key in this app.
 - Claude never checks answers (tried and dropped, the owner prefers a local check). See
   `src/meaning.rs`.
-- A mnemonic is a hook line, `**shoe mats** (しゅうまつ) = **weekend**`, how the shape looks (kanji),
-  and one silly sentence where the sound causes the meaning. The owner found longer jokes hard to
-  remember. `src/anchors.rs` fixes one English word per on'yomi, the same on every card.
-  Text without a hook line is from before that and is rewritten by `kanji write`.
+- A mnemonic is a hook line and one silly sentence. Two kinds of hook: the pieces of a compound with
+  their readings, `week (しゅう) + end (まつ) = **weekend**` (the kana must add up, checked by code), or
+  a sound, `**tuyo** (つよい) = **strong**`, in English or Tagalog (the owner speaks both), plus how the
+  shape looks for a kanji. Sound jokes for long compounds felt forced, so those use the pieces.
+  The owner found longer jokes hard to remember. `src/anchors.rs` fixes one word per on'yomi, the
+  same on every card. Text without a hook line is from before that and is rewritten by `kanji write`.
+- `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
 - Three example sentences per kanji and word (`SENTENCES`); components only get a mnemonic.
 - `kanji write` fills in missing text in batches; a lesson asks for its own if it is missing.
 - Every draft is checked by code before it is saved: the item is in the sentence, read the right
   way, and every kanji has furigana. Bad drafts are tried again.
 - Never hold the database lock while Claude is working. Tests use a fake `claude` script.
+
+## Speech (`voice/`, `src/voice.rs`)
+
+- Kokoro (open model, Apache 2.0) runs on the Mac and makes clips ahead of time; table `clip`, by text
+  in hiragana (`voice::key`, and the same in `speak` in app.js). Clips sync to the iPhone, never back.
+- `voice/setup.sh` once, then `kanji voice`; the Mac app makes missing clips by itself. Without a clip
+  the device's own voice reads.
+- Kokoro garbles single words, so they are spoken in a carrier sentence and cut out. Readings are
+  given, never guessed. Kokoro has no control of pitch accent: don't promise it is right.
 
 ## Native apps and sync (`native/`, `src/sync.rs`)
 

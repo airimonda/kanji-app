@@ -341,6 +341,10 @@ rt { font-size: .32em; }
 .facts dd { margin: 0 0 12px; font-size: 1.05rem; white-space: pre-wrap; }
 .parts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; list-style: none; white-space: normal; }
 .parts b { font-size: 1.3rem; font-weight: 400; }
+.guide { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; white-space: normal; }
+.guide button { display: grid; justify-items: center; min-height: 52px; padding: 6px 14px; line-height: 1.25; }
+.guide [lang=ja] { font-size: 1.15rem; }
+.guide .said { color: var(--muted); font-size: .8rem; font-weight: 500; }
 .examples { margin: 0; padding: 0; list-style: none; white-space: normal; }
 .examples li + li { margin-top: 14px; }
 .examples p { margin: 0; }

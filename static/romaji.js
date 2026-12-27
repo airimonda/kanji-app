@@ -146,6 +146,57 @@
     return convert(text, Boolean(options && options.final)).out;
   }
 
+  const TO_ROMAJI = {};
+  row2('', 'あいうえお'); row2('k', 'かきくけこ'); row2('g', 'がぎぐげご'); row2('s', 'さしすせそ');
+  row2('z', 'ざじずぜぞ'); row2('t', 'たちつてと'); row2('d', 'だぢづでど'); row2('n', 'なにぬねの');
+  row2('h', 'はひふへほ'); row2('b', 'ばびぶべぼ'); row2('p', 'ぱぴぷぺぽ'); row2('m', 'まみむめも');
+  row2('r', 'らりるれろ');
+  Object.assign(TO_ROMAJI, {
+    し: 'shi', じ: 'ji', ち: 'chi', つ: 'tsu', ぢ: 'ji', づ: 'zu', ふ: 'fu', ゔ: 'vu',
+    や: 'ya', ゆ: 'yu', よ: 'yo', わ: 'wa', ゐ: 'i', ゑ: 'e', を: 'o',
+  });
+  function row2(consonant, kana) {
+    [...kana].forEach((k, i) => (TO_ROMAJI[k] = consonant + VOWELS[i]));
+  }
+  const SMALL = { ゃ: 'ya', ゅ: 'yu', ょ: 'yo', ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o' };
+  const LONG = { a: 'ā', i: 'ī', u: 'ū', e: 'ē', o: 'ō' };
+
+  const hiragana = (text) => text.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+  // How a reading is said, in Hepburn: ショク is shoku, こう is kō. A dot
+  // ("おも.う") keeps its two sides apart, so that isn't a long o.
+  function toRomaji(kana) {
+    return hiragana(kana).split(/[.・]/).map(piece).join('·');
+  }
+
+  function piece(kana) {
+    let out = '';
+    let doubled = false;
+    for (const [i, c] of [...kana].entries()) {
+      const end = out.slice(-1);
+      if (c === 'っ') {
+        doubled = true;
+      } else if (c === 'ー') {
+        out = out.slice(0, -1) + (LONG[end] || end);
+      } else if (c === 'ん') {
+        out += 'aiueoy'.includes((TO_ROMAJI[kana[i + 1]] || '-')[0]) ? "n'" : 'n';
+      } else if (SMALL[c] && end) {
+        // きゃ kya, しゃ sha, ふぁ fa
+        const stem = out.slice(0, -1);
+        out = stem + (/(sh|ch|j|f|v|t|d)$/.test(stem) ? SMALL[c].slice(-1) : SMALL[c]);
+      } else if (c === 'う' && (end === 'o' || end === 'u')) {
+        out = out.slice(0, -1) + LONG[end];
+      } else if (c === 'お' && end === 'o') {
+        out = out.slice(0, -1) + LONG.o;
+      } else {
+        const sound = TO_ROMAJI[c] || SMALL[c] || c;
+        out += (doubled ? (sound.startsWith('ch') ? 't' : sound[0]) : '') + sound;
+        doubled = false;
+      }
+    }
+    return out;
+  }
+
   // State for one input box. "nn" shows ん at once, but if a vowel or y comes
   // next, the second n has to join it ("konna" gives こんな), which a
   // stateless conversion of the box's text cannot know.
@@ -184,5 +235,5 @@
     return { update, reset };
   }
 
-  root.Romaji = { toHiragana, createTyper };
+  root.Romaji = { toHiragana, toRomaji, hiragana, createTyper };
 })(typeof window !== 'undefined' ? window : globalThis);

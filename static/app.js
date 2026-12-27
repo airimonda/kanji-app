@@ -358,14 +358,24 @@
     );
   }
 
+  // Each reading with how it is said; tap one to hear it.
+  function readingGuide(values) {
+    if (!(values || []).length) return null;
+    const one = (reading) => {
+      const label = [h('span', { lang: 'ja' }, reading.replace('.', '・')), h('span', { class: 'said' }, Romaji.toRomaji(reading))];
+      if (!canSpeak) return h('li', null, label);
+      return h('li', null, keepFocus(h('button', { type: 'button', title: 'Listen', onclick: () => speak(reading) }, label)));
+    };
+    return h('ul', { class: 'guide' }, values.map(one));
+  }
+
   // On'yomi and kun'yomi for a kanji, otherwise the plain readings.
   function readingRows(item) {
     if (item.kind === 'component') return [];
-    if (!(item.on || []).length && !(item.kun || []).length) return [['Readings', jaList(item.readings)]];
-    const list = (values) => ((values || []).length ? jaList(values.map((r) => r.replace('.', '・'))) : null);
+    if (!(item.on || []).length && !(item.kun || []).length) return [['Readings', readingGuide(item.readings)]];
     return [
-      ["On'yomi", list(item.on)],
-      ["Kun'yomi", list(item.kun)],
+      ["On'yomi", readingGuide(item.on)],
+      ["Kun'yomi", readingGuide(item.kun)],
     ];
   }
 
@@ -412,15 +422,48 @@
 
   // ------------------------------------------------------------ sound and cheer
 
-  const canSpeak = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
+  const deviceVoice = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
+  const canSpeak = deviceVoice || 'AudioContext' in window;
   const autoplay = {
     get: () => localStorage.getItem('autoplay') !== 'off',
     set: (on) => localStorage.setItem('autoplay', on ? 'on' : 'off'),
   };
 
-  // Reads Japanese aloud with the device's own voice. Nothing leaves the page.
-  function speak(text) {
-    if (!canSpeak || !text) return;
+  let sound = null;
+  let playing = null;
+  let turn = 0;
+
+  // Plays the clip made by Kokoro; without one, the device's own voice reads.
+  // Nothing leaves this app.
+  async function speak(text) {
+    if (!text) return;
+    const mine = ++turn;
+    if (playing) playing.stop();
+    playing = null;
+    if (deviceVoice) speechSynthesis.cancel();
+    try {
+      // Heard on an iPhone set to silent too, like any language app.
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';
+      sound = sound || new AudioContext();
+      // Asked for right in the tap: later the browser would refuse.
+      const awake = sound.state === 'running' ? null : sound.resume();
+      const say = Romaji.hiragana(text).replace(/[.\-\s・〜～]/g, '');
+      const res = await fetch(`/api/clip?say=${encodeURIComponent(say)}`);
+      if (!res.ok) throw new Error('no clip');
+      const clip = await sound.decodeAudioData(await res.arrayBuffer());
+      await awake;
+      if (mine !== turn) return;
+      playing = sound.createBufferSource();
+      playing.buffer = clip;
+      playing.connect(sound.destination);
+      playing.start();
+    } catch {
+      if (mine === turn) speakWithDevice(text.replace(/[.\-]/g, ''));
+    }
+  }
+
+  function speakWithDevice(text) {
+    if (!deviceVoice) return;
     const words = new SpeechSynthesisUtterance(text);
     words.lang = 'ja-JP';
     words.rate = 0.9;

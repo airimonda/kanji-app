@@ -13,4 +13,5 @@ pub mod meaning;
 pub mod server;
 pub mod srs;
 pub mod sync;
+pub mod voice;
 pub mod wanikani;

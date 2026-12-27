@@ -1,6 +1,6 @@
 //! Two devices, one talk at a time.
 
-use kanji_app::{db, items, sync};
+use kanji_app::{db, items, sync, voice};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -183,4 +183,42 @@ fn a_cut_off_sync_can_be_repeated() {
         assert!(item(c, "一").is_some() && item(c, "二").is_some());
     }
     assert!(sync::answer(&mut p.mac, "{\"v\": 99}").is_err());
+}
+
+#[test]
+fn speech_goes_to_the_phone_once() {
+    let mut p = Pair::new("clips");
+    // Three clips that don't fit into one message together.
+    let big = "00".repeat(700_000);
+    let clips: Vec<(String, String)> = ["しょく", "かい", "た"]
+        .map(|say| (say.into(), big.clone()))
+        .to_vec();
+    voice::import(&mut p.mac, &clips).unwrap();
+    let mut rounds = 0;
+    loop {
+        let ask = sync::clips(&p.phone).unwrap();
+        let (reply, _) = sync::answer(&mut p.mac, &ask).unwrap();
+        if sync::finish(&mut p.phone, &reply).unwrap().is_some() {
+            break;
+        }
+        rounds += 1;
+    }
+    assert_eq!(rounds, 2);
+    // Katakana and the okurigana dot find the same clip.
+    assert_eq!(
+        voice::clip(&p.phone, "ショク").unwrap().unwrap().len(),
+        700_000
+    );
+    assert!(voice::clip(&p.phone, "か.い").unwrap().is_some());
+    assert!(voice::clip(&p.phone, "ない").unwrap().is_none());
+
+    // A clip that was made again comes over again, alone.
+    voice::import(&mut p.mac, &[("かい".into(), "ff".into())]).unwrap();
+    let ask = sync::clips(&p.phone).unwrap();
+    let (reply, _) = sync::answer(&mut p.mac, &ask).unwrap();
+    sync::finish(&mut p.phone, &reply).unwrap();
+    assert_eq!(
+        voice::clip(&p.phone, "かい").unwrap().unwrap(),
+        vec![0xff_u8]
+    );
 }

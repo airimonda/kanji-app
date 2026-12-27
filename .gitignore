@@ -11,3 +11,4 @@ data/
 native/build/
 native/KanjiSky.xcodeproj/
 native/Config/Local.xcconfig
+__pycache__/

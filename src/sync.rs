@@ -617,6 +617,11 @@ fn open(message: &str) -> Result<Map<String, Value>> {
 pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
     let mut m = open(message)?;
     let peer = m["device"].as_str().context("no device name")?.to_string();
+    if let Some(from) = m.get("clips_after").and_then(|v| v.as_i64()) {
+        let (clips, last) = crate::voice::export(conn, from)?;
+        let reply = json!({ "v": VERSION, "device": device(conn)?, "clips": clips, "last": last });
+        return Ok((reply.to_string(), false));
+    }
     let Some(theirs) = m.remove("state") else {
         let same = m["digest"] == json!(digest(&read(conn)?)?);
         return Ok((json!({ "v": VERSION, "same": same }).to_string(), false));
@@ -636,10 +641,25 @@ pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
     Ok((reply, changed))
 }
 
-/// Read a reply: None if a full exchange is needed, else whether anything
+/// Ask for speech clips made since the last time.
+pub fn clips(conn: &Connection) -> Result<String> {
+    let from = crate::db::get_meta(conn, "clips_after")?;
+    let from: i64 = from.and_then(|v| v.parse().ok()).unwrap_or(0);
+    Ok(json!({ "v": VERSION, "device": device(conn)?, "clips_after": from }).to_string())
+}
+
+/// Read a reply: None if there is more to ask for, else whether anything
 /// changed here.
 pub fn finish(conn: &mut Connection, reply: &str) -> Result<Option<bool>> {
     let mut m = open(reply)?;
+    if let Some(clips) = m.remove("clips") {
+        let clips: Vec<(String, String)> = serde_json::from_value(clips)?;
+        crate::voice::import(conn, &clips)?;
+        if let Some(last) = m["last"].as_i64() {
+            crate::db::set_meta(conn, "clips_after", &last.to_string())?;
+        }
+        return Ok(clips.is_empty().then_some(false));
+    }
     match m.remove("state") {
         Some(theirs) => {
             let changed = merge(conn, &serde_json::from_value(theirs)?, false)?;

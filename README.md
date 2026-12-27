@@ -85,6 +85,13 @@ The database is `~/Library/Application Support/kanji-app/kanji.db`. Use `--db FI
 for another one. To restore a backup, stop the app, delete `kanji.db-wal` and
 `kanji.db-shm` if they exist, and copy the backup over `kanji.db`.
 
+## Natural speech (optional)
+
+By default the device's own voice reads aloud. For a more natural one, `voice/setup.sh` installs
+[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0, about 700 MB to download, needs
+`brew install uv`). Then `kanji voice` makes a clip for every word, reading and example sentence, on
+your Mac and offline. The iPhone app gets the clips with the next sync. Pitch accent isn't always right.
+
 ## Mac and iPhone apps
 
 Two native apps with the same screens, which sync directly with each other on the same Wi-Fi. No

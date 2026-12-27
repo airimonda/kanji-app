@@ -104,6 +104,12 @@ pub fn open(path: &Path) -> Result<Connection> {
             english    TEXT NOT NULL, -- one line per sentence
             PRIMARY KEY (kind, characters, reading)
         );
+        -- Speech made by Kokoro (src/voice.rs): AAC, by text in hiragana.
+        CREATE TABLE IF NOT EXISTS clip (
+            id    INTEGER PRIMARY KEY AUTOINCREMENT,
+            say   TEXT NOT NULL UNIQUE,
+            audio BLOB NOT NULL
+        );
         DROP TABLE IF EXISTS judged; -- a cache from an earlier version
         "#,
     )?;

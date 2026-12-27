@@ -9,6 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -18,34 +19,46 @@ use std::time::Duration;
 /// Model and effort.
 const WRITER_MODEL: (&str, &str) = ("sonnet", "medium");
 
-const BLOCKED: [&str; 12] = [
+const BLOCKED: [&str; 24] = [
     "jew", "jews", "jap", "japs", "chink", "nazi", "coon", "sexy", "tit", "tits", "whore",
-    "wanikani",
+    "wanikani", "puke", "titi", "tite", "pekpek", "puta", "gago", "bobo", "kantot", "libog",
+    "suso", "utong", "pwet",
 ];
 
 const WRITER: &str = r#"You write study notes for an adult learner of Japanese around JLPT N3.
 You get a JSON list of cards. Reply with JSON only: a list with one object per card, same "id":
-{"id": 1, "sound": "...", "reading": "...", "meaning": "...", "looks": "...", "story": "...", "sentences": [{"ja": "...", "en": "..."}]}
+{"id": 1, "parts": [{"en": "...", "kana": "..."}], "sound": "...", "reading": "...", "meaning": "...", "looks": "...", "story": "...", "sentences": [{"ja": "...", "en": "..."}]}
 
-write_mnemonic false: leave out sound, reading, meaning, looks and story. sentences: exactly as many as the card's "sentences_wanted", which may be 0.
+write_mnemonic false: leave out parts, sound, reading, meaning, looks and story. sentences: exactly as many as the card's "sentences_wanted", which may be 0.
 
 The mnemonic has one job: hearing or seeing the card must bring back the meaning, at once, a week later. It is funny because the picture is absurd, not because the text is clever.
+It must never feel forced. Before you answer, silently think of at least four sound words, in English and in Tagalog, and take the one that sounds closest and leads to the meaning by itself.
+The learner speaks English and Tagalog. Tagalog vowels are the same as Japanese ones, so a Tagalog word is often the closer match.
+"rejected", if present, is an earlier text for this card and what was wrong with it: take a different idea.
 
 meaning: the main English meaning, 1 to 3 words, exactly as it appears in the story.
 
-sound (kanji and vocab; empty for a component): 1 to 3 ordinary English words that sound like the reading.
-- "anchors" lists the fixed picture for a sound, such as しゅう = shoe. These are the same on every card, so use exactly those words for those sounds, joined in order when there are several (しゅう + まつ: shoe mats).
-- Skip the anchors only if one everyday English word or phrase matches the whole reading clearly better, or if the Japanese word itself is known in English.
+There are two kinds of hook for a word. Choose the one that needs no forcing.
+1. parts (vocab only): when the meanings of its kanji honestly lead to the meaning of the word, as in most words of two or more kanji. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "Your hands are covered in dough, because this lopsided cake is homemade."
+2. sound: for kanji cards, for words of one kanji, for words whose kanji don't explain them, or when one everyday word sounds nearly the same as the whole reading. Then parts is [].
+
+sound (kanji and vocab; empty for a component or with parts): 1 to 3 ordinary words that sound like the reading: English, or Tagalog that every Filipino knows (kanin, walis, bangus), or a mix.
+- Compare the sounds, not the spelling: the first syllable must have the same consonant and the same vowel as the reading. "cake" fits けい; "carrot" doesn't fit か.
+- Write only the word here. In the story, give the meaning of a Tagalog word in brackets the first time: "a bangus (milkfish)".
+- "anchors" lists the fixed picture for a sound, such as しゅう = shoe, or まん = mangga (mango) with the meaning of a Tagalog word in brackets. These are the same on every card, so use exactly those words for those sounds, joined in order when there are several (しゅう + まつ: shoe mats).
+- Skip the anchors only if one everyday word or phrase matches the whole reading clearly better, or if the Japanese word itself is known in English.
 - Never nonsense syllables. A partial match of the first part is better than a forced full one.
 reading (kanji and vocab): the hiragana that sound stands for: the whole reading of a word, or the most useful reading of a kanji, without okurigana.
 
 looks (kanji and component): at most 14 words, saying how the shape shows the meaning, using only the one to three parts that are easiest to see. Plain and visual. Example for 休: "A person leans on a tree to rest."
+looks (vocab): always empty.
 
-story: ONE sentence, at most 22 words (for a component: at most 16).
+story: ONE sentence, at most 24 words (for a component: at most 16).
+- It must make sense as a tiny scene: a reader who knows nothing about the card sees why the sound thing leads to the meaning. No "somehow", no missing step.
 - One picture only. The sound thing must DO, CAUSE or BECOME the meaning. Example for 週末 (shoe mats, weekend): "All weekend you lie face down on the shoe mats, because that is as far as you got."
 - Prefer "you" or "your": things that happen to you are remembered. Concrete, physical, silly, big or embarrassing.
 - Nothing that isn't needed: no extra characters, names, places, numbers or side jokes. If a detail can go, drop it.
-- It must contain the exact words of sound and meaning (sound words may be split up). For a component: the exact meaning.
+- It must contain the exact words of the meaning, and of sound if there is one (sound words may be split up). For a component: the exact meaning.
 - Test it: with the story in mind, does the sound alone give you the meaning? If the meaning could be swapped for another word, write a different one.
 - Kind humour only: no pun on a nationality, ethnic group, religion or body, nothing crude or cruel. Be original: do not repeat or imitate WaniKani, Heisig or any other course, and don't use their names for parts.
 
@@ -53,6 +66,19 @@ ja: a natural everyday sentence of 6 to 20 words that uses the card. Prefer easy
 - Mark the reading of every kanji like {毎日|まいにち}{魚|さかな}を{食|た}べる。 Each kanji must be inside such braces, with hiragana after the bar. Keep okurigana outside.
 - For vocab, use exactly the given written form and reading. Ordinary conjugation is fine.
 en: a natural English translation."#;
+
+/// Says which mnemonics are forced. Strict, because the writer isn't.
+const JUDGE: &str = r#"You check memory hooks for Japanese cards. The learner is an adult who speaks English and Tagalog.
+You get a JSON list of cards. Reply with JSON only: a list with one object per card, same "id":
+{"id": 1, "sound": 1-5, "link": 1-5, "why": "at most 15 words: the main weakness, or empty"}
+For a word of two or more kanji whose meanings plainly give its meaning, a sound text gets a "link" of at most 3, unless one everyday word sounds nearly the same as the whole reading: the pieces would be the better hook. Say so in "why".
+
+There are two kinds of text. Most start with **sound words** (the reading they stand for) = **meaning**, then maybe a line on the shape, then a story. Others start with the pieces of a word: week (しゅう) + end (まつ) = **weekend**, then a story; for those, "sound" is 5, and "link" says whether the pieces honestly give the meaning and the story fits.
+
+sound: how close the sound words, said aloud in English or Tagalog, are to that reading. 5: nearly the same. 4: first syllable right, the rest close. 3: only roughly alike, or a wrong vowel at the start. 2: a stretch. 1: no.
+"anchors" are fixed pictures for sounds. A text that uses a different word for one of these sounds gets at most 3, unless its own word is at least as close.
+link: does the story lead from the sound thing to the meaning by itself? 5: obvious and vivid, the meaning can't be swapped. 4: clear. 3: works, but arbitrary: another meaning would fit as well. 2: forced or confusing. 1: no link.
+Judge honestly and use the whole scale. Being funny doesn't make up for being forced."#;
 
 /// The `claude` command, if there is one.
 #[derive(Clone, Debug)]
@@ -188,8 +214,17 @@ pub struct Sentence {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct Piece {
+    pub en: String,
+    pub kana: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct Draft {
     id: usize,
+    /// The pieces of a word, instead of a sound.
+    #[serde(default)]
+    pub parts: Vec<Piece>,
     #[serde(default)]
     pub sound: String,
     #[serde(default)]
@@ -406,6 +441,14 @@ fn mnemonic(b: &Brief, d: &Draft) -> String {
             "**{sound}** ({}){MARK}{meaning}**\n{looks}\n{story}",
             d.reading
         ),
+        _ if !d.parts.is_empty() => {
+            let parts: Vec<String> = d
+                .parts
+                .iter()
+                .map(|p| format!("{} ({})", p.en.trim(), p.kana.trim()))
+                .collect();
+            format!("{}{MARK}{meaning}**\n{story}", parts.join(" + "))
+        }
         _ => format!("**{sound}** ({}){MARK}{meaning}**\n{story}", d.reading),
     }
 }
@@ -426,7 +469,7 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
         d.meaning
     );
     ensure!(
-        (4..=26).contains(&count(&d.story)),
+        (4..=30).contains(&count(&d.story)),
         "story has {} words",
         count(&d.story)
     );
@@ -443,7 +486,19 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             count(&d.looks)
         );
     }
-    if !component {
+    if !d.parts.is_empty() {
+        ensure!(b.kind == "vocab" && d.parts.len() > 1, "pieces don't fit");
+        let kana: String = d.parts.iter().map(|p| p.kana.as_str()).collect();
+        ensure!(
+            norm_reading(&kana) == norm_reading(&b.reading),
+            "the pieces give {kana}, not {}",
+            b.reading
+        );
+        ensure!(
+            d.parts.iter().all(|p| (1..=4).contains(&count(&p.en))),
+            "a piece has no short meaning"
+        );
+    } else if !component {
         ensure!((1..=5).contains(&count(&d.sound)), "sound is {:?}", d.sound);
         ensure!(has(&d.story, &d.sound), "{} isn't in: {}", d.sound, d.story);
         let r = norm_reading(&d.reading);
@@ -662,6 +717,158 @@ pub fn write_all(conn: &Connection, llm: &Llm, limit: i64, jobs: usize) -> Resul
     Ok((done, total))
 }
 
+/// How good a mnemonic is, 1 to 5; the worse of its two sides counts.
+#[derive(Debug, Clone, Deserialize)]
+struct Verdict {
+    id: usize,
+    sound: i64,
+    link: i64,
+    #[serde(default)]
+    why: String,
+}
+
+impl Verdict {
+    fn score(&self) -> i64 {
+        self.sound.min(self.link)
+    }
+}
+
+/// From this score on, a mnemonic is kept.
+const GOOD: i64 = 4;
+
+fn judge(llm: &Llm, cards: &[(&Brief, &str)]) -> Result<Vec<Option<Verdict>>> {
+    let list: Vec<Value> = cards
+        .iter()
+        .enumerate()
+        .map(|(i, (b, text))| {
+            json!({ "id": i, "card": b.characters, "reading": b.reading,
+                "meanings": b.about["meanings"], "anchors": b.about["anchors"], "text": text })
+        })
+        .collect();
+    let limit = Duration::from_secs(120 + 5 * cards.len() as u64);
+    let reply = llm.ask(WRITER_MODEL, JUDGE, &json!(list), limit)?;
+    let verdicts: Vec<Verdict> = serde_json::from_value(reply)?;
+    Ok((0..cards.len())
+        .map(|i| verdicts.iter().find(|v| v.id == i).cloned())
+        .collect())
+}
+
+/// Work through `list` in pieces, `jobs` at a time, keeping the order.
+fn in_pieces<T: Sync, R: Send>(
+    list: &[T],
+    size: usize,
+    jobs: usize,
+    work: impl Fn(&[T]) -> Vec<R> + Sync,
+) -> Vec<R> {
+    let queue = std::sync::Mutex::new(list.chunks(size).enumerate());
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.max(1) {
+            scope.spawn(|| loop {
+                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+                let Some((n, piece)) = next else { break };
+                let result = work(piece);
+                let mut done = done.lock().unwrap_or_else(|e| e.into_inner());
+                done.push((n, result));
+                println!("  {} of {}", done.len(), list.len().div_ceil(size));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_by_key(|(n, _)| *n);
+    done.into_iter().flat_map(|(_, r)| r).collect()
+}
+
+/// Rate every mnemonic and write the forced ones again, up to three times.
+/// The best version of each card stays. Returns (rated, weak, improved).
+pub fn improve(
+    conn: &Connection,
+    llm: &Llm,
+    limit: i64,
+    jobs: usize,
+) -> Result<(usize, usize, usize)> {
+    let ids = conn
+        .prepare(&format!(
+            "SELECT id FROM item WHERE kind <> 'component' AND characters <> '' AND {}
+             ORDER BY stage = 9, stage, id LIMIT ?1",
+            items::SHOWN
+        ))?
+        .query_map([limit], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut cards = Vec::new();
+    for id in ids {
+        if let Some(item) = items::get(conn, id)? {
+            let b = brief(conn, &item, false)?;
+            if !b.have.mnemonic.is_empty() {
+                cards.push(b);
+            }
+        }
+    }
+    let rate = |texts: &[(&Brief, &str)]| {
+        in_pieces(texts, 25, jobs, |piece| {
+            judge(llm, piece).unwrap_or_else(|e| {
+                println!("  not rated: {e:#}");
+                vec![None; piece.len()]
+            })
+        })
+    };
+    let texts: Vec<_> = cards
+        .iter()
+        .map(|b| (b, b.have.mnemonic.as_str()))
+        .collect();
+    let verdicts = rate(&texts);
+    let rated = verdicts.iter().flatten().count();
+    let mut weak: Vec<(Brief, Verdict)> = cards
+        .iter()
+        .cloned()
+        .zip(verdicts)
+        .filter_map(|(b, v)| v.filter(|v| v.score() < GOOD).map(|v| (b, v)))
+        .collect();
+    let (total, mut better) = (weak.len(), HashSet::new());
+    println!("{total} of {rated} are forced");
+    for _ in 0..3 {
+        if weak.is_empty() {
+            break;
+        }
+        let asks: Vec<Brief> = weak
+            .iter()
+            .map(|(b, v)| {
+                let mut ask = b.clone();
+                ask.about["rejected"] = json!({ "text": b.have.mnemonic, "why": v.why });
+                ask.have.mnemonic.clear();
+                ask
+            })
+            .collect();
+        let drafts = in_pieces(&asks, 10, jobs, |piece| match write(llm, piece) {
+            Ok(drafts) => drafts.into_iter().map(Result::ok).collect(),
+            Err(e) => {
+                println!("  batch failed: {e:#}");
+                vec![None; piece.len()]
+            }
+        });
+        let new: Vec<(usize, String)> = drafts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| Some((i, mnemonic(&asks[i], d.as_ref()?))))
+            .collect();
+        let texts: Vec<_> = new.iter().map(|(i, t)| (&asks[*i], t.as_str())).collect();
+        for ((i, _), v) in new.iter().zip(rate(&texts)) {
+            let (Some(v), Some(d)) = (v, &drafts[*i]) else {
+                continue;
+            };
+            if v.score() > weak[*i].1.score() {
+                save(conn, &asks[*i], d)?;
+                weak[*i].0.have.mnemonic = mnemonic(&asks[*i], d);
+                weak[*i].1 = v;
+                better.insert((asks[*i].characters.clone(), asks[*i].reading.clone()));
+            }
+        }
+        weak.retain(|(_, v)| v.score() < GOOD);
+        println!("{} left", weak.len());
+    }
+    Ok((rated, total, better.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,6 +885,7 @@ mod tests {
         let weekend = vocab("週末", "しゅうまつ");
         let draft = |sound: &str, reading: &str, story: &str| Draft {
             id: 0,
+            parts: Vec::new(),
             sound: sound.into(),
             reading: reading.into(),
             meaning: "weekend".into(),
@@ -691,6 +899,21 @@ mod tests {
         assert_eq!(
             mnemonic(&weekend, &good),
             format!("**shoe mats** (しゅうまつ) = **weekend**\n{story}")
+        );
+        let pieces = |end: &str| Draft {
+            parts: [("week", "しゅう"), ("end", end)]
+                .map(|(en, kana)| Piece {
+                    en: en.into(),
+                    kana: kana.into(),
+                })
+                .to_vec(),
+            ..draft("", "", "The week is over: hello, weekend!")
+        };
+        assert!(check_mnemonic(&weekend, &pieces("まつ")).is_ok());
+        assert!(check_mnemonic(&weekend, &pieces("すえ")).is_err());
+        assert_eq!(
+            mnemonic(&weekend, &pieces("まつ")),
+            "week (しゅう) + end (まつ) = **weekend**\nThe week is over: hello, weekend!"
         );
         for bad in [
             draft("shoe mats", "せんしゅう", story), // other reading

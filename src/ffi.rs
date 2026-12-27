@@ -5,7 +5,7 @@
 //! every `Reply` must go back to `kanji_free`.
 
 use crate::server::{self, App};
-use crate::{db, llm, sync};
+use crate::{db, llm, sync, voice};
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
@@ -153,7 +153,8 @@ pub unsafe extern "C" fn kanji_request(
 }
 
 /// Sync, step by step. 0: write hello. 1: write our state. 2: answer the
-/// message. 3: take in a reply; the text is "more" if step 1 must follow.
+/// message. 3: take in a reply; the text is "more" if step 1 must follow, or
+/// step 4 again. 4: ask for speech clips.
 ///
 /// # Safety
 /// `core` comes from `kanji_open`; `message` points to `len` bytes.
@@ -170,6 +171,7 @@ pub unsafe extern "C" fn kanji_sync(
     answer(match step {
         0 => sync::hello(&conn).map(|t| (t, false)),
         1 => sync::state(&conn).map(|t| (t, false)),
+        4 => sync::clips(&conn).map(|t| (t, false)),
         2 => sync::answer(&mut conn, message),
         _ => sync::finish(&mut conn, message).map(|r| match r {
             Some(changed) => (String::new(), changed),
@@ -178,25 +180,27 @@ pub unsafe extern "C" fn kanji_sync(
     })
 }
 
-/// Have Claude write text for up to `limit` items that have none. Waits, so
-/// call it from a background thread. Returns how many were written: 0 without
-/// the `claude` command, or while another call is busy.
+/// Have Claude write text for up to `limit` items that have none, then make
+/// missing speech clips. Waits, so call it from a background thread. Returns
+/// how many texts were written: 0 without the `claude` command, or while
+/// another call is busy.
 ///
 /// # Safety
 /// `core` comes from `kanji_open`.
 #[no_mangle]
 pub unsafe extern "C" fn kanji_write_missing(core: *const Core, limit: i64) -> usize {
     let core = &*core;
-    let Some(llm) = llm::Llm::find() else {
-        return 0;
-    };
     if core.writing.swap(true, Ordering::SeqCst) {
         return 0;
     }
     // Its own connection, so the app stays quick meanwhile.
-    let done = db::open(&core.path).and_then(|conn| llm::write_all(&conn, &llm, limit, 2));
+    let done = db::open(&core.path).and_then(|conn| {
+        let texts = llm::Llm::find().map(|llm| llm::write_all(&conn, &llm, limit, 2));
+        voice::fill(&conn, 500, 1, |_| ())?;
+        texts.transpose()
+    });
     core.writing.store(false, Ordering::SeqCst);
-    done.map_or(0, |(n, _)| n)
+    done.ok().flatten().map_or(0, |(n, _)| n)
 }
 
 /// # Safety

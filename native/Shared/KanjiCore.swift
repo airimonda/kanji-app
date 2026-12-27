@@ -31,7 +31,7 @@ final class KanjiCore: @unchecked Sendable {
     }
 
     enum SyncStep: Int32 {
-        case hello, state, answer, finish
+        case hello, state, answer, finish, clips
     }
 
     func sync(_ step: SyncStep, _ message: Data = Data()) throws -> (message: Data, changed: Bool) {
@@ -44,7 +44,7 @@ final class KanjiCore: @unchecked Sendable {
         return (data, changed)
     }
 
-    /// Mac only: Claude writes text for new items. Returns how many.
+    /// Mac only: Claude writes text for new items, and Kokoro reads them aloud. Returns how many.
     func writeMissing(limit: Int) -> Int {
         Int(kanji_write_missing(core, Int64(limit)))
     }

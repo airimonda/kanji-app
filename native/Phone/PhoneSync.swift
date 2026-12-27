@@ -124,7 +124,7 @@ final class PhoneSync: ObservableObject {
         }
         busy = true
         do {
-            if try await talk(to: mac, key) { onChange() }
+            try await talk(to: mac, key)
             report("Synced at \(Date.now.formatted(date: .omitted, time: .shortened))")
         } catch is CancellationError {
             report("Your Mac was found but didn't answer. On the Mac, open System Settings, Network, Firewall, Options, and allow incoming connections for Kanji Sky.")
@@ -138,28 +138,33 @@ final class PhoneSync: ObservableObject {
         }
     }
 
-    /// Returns whether anything changed on this iPhone.
-    private func talk(to mac: NWEndpoint, _ key: PairKey) async throws -> Bool {
+    private func talk(to mac: NWEndpoint, _ key: PairKey) async throws {
         let link = Link(NWConnection(to: mac, using: Link.parameters(key)))
-        // A Mac that goes to sleep in the middle must not hold this up.
+        defer { link.close() }
+        try await limited(link) { try await link.start(on: self.queue) }
+        var done = try await ask(link, .hello)
+        if !done.message.isEmpty { done = try await ask(link, .state) }
+        if done.changed { onChange() }
+        // Speech, a piece at a time. The first time it is a lot.
+        while !(try await ask(link, .clips).message.isEmpty) {
+            report("Getting speech from your Mac…")
+        }
+    }
+
+    /// A Mac that goes to sleep in the middle must not hold this up.
+    private func limited<T>(_ link: Link, _ work: () async throws -> T) async throws -> T {
         let limit = Task {
             try await Task.sleep(for: .seconds(15))
             link.close()
         }
-        defer {
-            limit.cancel()
-            link.close()
-        }
-        try await link.start(on: queue)
-        let first = try await ask(link, .hello)
-        if first.message.isEmpty { return first.changed }
-        return try await ask(link, .state).changed
+        defer { limit.cancel() }
+        return try await work()
     }
 
     private func ask(_ link: Link, _ step: KanjiCore.SyncStep) async throws -> (message: Data, changed: Bool) {
         let core = core
         try await link.send(await Task.detached { try core.sync(step).message }.value)
-        guard let reply = try await link.receive() else { throw URLError(.networkConnectionLost) }
+        guard let reply = try await limited(link, { try await link.receive() }) else { throw URLError(.networkConnectionLost) }
         return try await Task.detached { try core.sync(.finish, reply) }.value
     }
 

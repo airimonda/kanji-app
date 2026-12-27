@@ -52,6 +52,8 @@ final class MacModel: ObservableObject {
     @Published private(set) var problem = ""
     private(set) var page: Page?
     private(set) var sync: MacSync?
+    private var watcher: NSObjectProtocol?
+    private var soon: Task<Void, Never>?
 
     init() {
         do {
@@ -72,6 +74,11 @@ final class MacModel: ObservableObject {
             }
             page.show(status: sync.status)
             sync.start()
+            write(core)
+            // New words and lessons added here get their text and speech.
+            watcher = NotificationCenter.default.addObserver(forName: .kanjiSaved, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.writeSoon(core) }
+            }
             self.page = page
             self.sync = sync
         } catch {
@@ -79,7 +86,16 @@ final class MacModel: ObservableObject {
         }
     }
 
-    /// Lessons unlocked on the iPhone get their mnemonics here.
+    /// Once things have been quiet for a while.
+    private func writeSoon(_ core: KanjiCore) {
+        soon?.cancel()
+        soon = Task {
+            try? await Task.sleep(for: .seconds(20))
+            if !Task.isCancelled { write(core) }
+        }
+    }
+
+    /// Lessons unlocked on the iPhone get their mnemonics and speech here.
     private func write(_ core: KanjiCore) {
         Task.detached(priority: .utility) {
             if core.writeMissing(limit: 40) > 0 { await self.page?.refresh() }

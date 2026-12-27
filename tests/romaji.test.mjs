@@ -9,7 +9,7 @@ vm.runInNewContext(
   readFileSync(new URL('../static/romaji.js', import.meta.url), 'utf8'),
   context,
 );
-const { toHiragana, createTyper } = context.window.Romaji;
+const { toHiragana, toRomaji, createTyper } = context.window.Romaji;
 
 const done = (s) => toHiragana(s, { final: true });
 const live = (s) => toHiragana(s, { final: false });
@@ -170,4 +170,13 @@ test('typing agrees with converting at once: random long strings', () => {
     for (let j = 0; j < length; j++) s += alphabet[rand(alphabet.length)];
     agrees(s);
   }
+});
+
+test('readings are written as they are said', () => {
+  const cases = {
+    ショク: 'shoku', シュウ: 'shū', こう: 'kō', おおきい: 'ōkii', 'おも.う': 'omo·u', 'た.べる': 'ta·beru',
+    がっこう: 'gakkō', まっちゃ: 'matcha', きゃく: 'kyaku', じゅう: 'jū', ちゅうい: 'chūi', しんよう: "shin'yō",
+    せんえん: "sen'en", さんぽ: 'sanpo', コーヒー: 'kōhī', ふぁん: 'fan', えいが: 'eiga', りょく: 'ryoku', いっしょ: 'issho',
+  };
+  for (const [kana, said] of Object.entries(cases)) assert.equal(toRomaji(kana), said, kana);
 });

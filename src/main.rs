@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use kanji_app::{components, db, dict, items, llm, server, wanikani};
+use kanji_app::{components, db, dict, items, llm, server, voice, wanikani};
 use std::path::PathBuf;
 
 /// Personal kanji and vocabulary reviews.
@@ -64,8 +64,20 @@ enum Cmd {
         /// Stop after this many items
         #[arg(long, default_value_t = 100_000)]
         limit: i64,
+        /// Rate the mnemonics that exist and write the forced ones again
+        #[arg(long)]
+        improve: bool,
         /// Batches written at the same time
         #[arg(long, default_value_t = 6)]
+        jobs: usize,
+    },
+    /// Make speech clips with Kokoro for everything that has none
+    Voice {
+        /// Stop after this many clips
+        #[arg(long, default_value_t = 100_000)]
+        limit: usize,
+        /// Speakers at the same time (about 1 GB of memory each)
+        #[arg(long, default_value_t = 1)]
         jobs: usize,
     },
     /// Copy the database to a new file (safe while the app is running)
@@ -153,11 +165,25 @@ fn main() -> Result<()> {
         Cmd::Serve { port, lan, new_key } => {
             tokio::runtime::Runtime::new()?.block_on(server::serve(conn, port, lan, new_key))?
         }
-        Cmd::Write { limit, jobs } => {
+        Cmd::Voice { limit, jobs } => {
+            let done = voice::fill(&conn, limit, jobs, |line| println!("{line}"))?;
+            let (done, total) = done.context("Kokoro isn't set up; run voice/setup.sh first")?;
+            println!("made {done} of {total} clips");
+        }
+        Cmd::Write {
+            limit,
+            improve,
+            jobs,
+        } => {
             let llm = llm::Llm::find().context(
                 "the claude command isn't installed; see https://claude.com/claude-code",
             )?;
             components::fill_missing(&conn)?;
+            if improve {
+                let (rated, weak, better) = llm::improve(&conn, &llm, limit, jobs)?;
+                println!("{rated} rated, {weak} were forced, {better} are better now");
+                return Ok(());
+            }
             let (done, total) = llm::write_all(&conn, &llm, limit, jobs)?;
             println!("wrote {done} of {total}");
             if done < total {
