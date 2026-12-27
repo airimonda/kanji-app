@@ -67,6 +67,9 @@ enum Cmd {
         /// Rate the mnemonics that exist and write the forced ones again
         #[arg(long)]
         improve: bool,
+        /// With --improve: only kanji or vocab
+        #[arg(long, default_value = "%")]
+        kind: String,
         /// Batches written at the same time
         #[arg(long, default_value_t = 6)]
         jobs: usize,
@@ -173,6 +176,7 @@ fn main() -> Result<()> {
         Cmd::Write {
             limit,
             improve,
+            kind,
             jobs,
         } => {
             let llm = llm::Llm::find().context(
@@ -180,7 +184,7 @@ fn main() -> Result<()> {
             )?;
             components::fill_missing(&conn)?;
             if improve {
-                let (rated, weak, better) = llm::improve(&conn, &llm, limit, jobs)?;
+                let (rated, weak, better) = llm::improve(&conn, &llm, limit, &kind, jobs)?;
                 println!("{rated} rated, {weak} were forced, {better} are better now");
                 return Ok(());
             }

@@ -9,6 +9,18 @@ use rusqlite::Connection;
 const NAMES: &[(&str, &[&str])] = &[
     ("L", &["letter L", "corner"]),
     ("⺌", &["small"]),
+    ("又", &["right hand", "again"]),
+    ("忄", &["heart", "feeling"]),
+    ("扌", &["hand"]),
+    ("氵", &["water"]),
+    ("灬", &["fire"]),
+    ("犭", &["animal", "beast"]),
+    ("阝", &["hill", "village"]),
+    ("疒", &["sickness"]),
+    ("衤", &["clothes"]),
+    ("罒", &["net"]),
+    ("禸", &["footprint"]),
+    ("啇", &["stem"]),
     ("⻌", &["road", "movement", "walking"]),
     ("｜", &["line", "vertical line", "rod"]),
     ("丨", &["line", "vertical line"]),
@@ -81,6 +93,12 @@ fn plain(gloss: &str) -> Vec<String> {
         .map(|s| s.trim().trim_end_matches(" radical").to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// This project's own name for a component, if it has one.
+pub fn own_name(component: &str) -> Option<&'static str> {
+    let own = NAMES.iter().find(|(c, _)| *c == component)?;
+    own.1.first().copied()
 }
 
 /// Accepted names, the plainest first. Empty for an unknown component.

@@ -449,6 +449,40 @@ pub fn kanji_info(conn: &Connection, literal: &str) -> Result<Option<KanjiInfo>>
     Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
 }
 
+/// KRADFILE writes some shapes as a whole kanji that has them, because its
+/// character set lacks them: 化 stands for the person on its left side.
+fn real_shape(component: &str) -> &str {
+    match component {
+        "化" => "ｲ",
+        "个" => "𠆢",
+        "并" => "丷",
+        "刈" => "刂",
+        "込" => "⻌",
+        "尚" => "⺌",
+        "忙" => "忄",
+        "扎" => "扌",
+        "汁" => "氵",
+        "犯" => "犭",
+        "艾" => "艹",
+        "邦" | "阡" => "阝",
+        "老" => "耂",
+        "杰" => "灬",
+        "礼" => "ネ",
+        "疔" => "疒",
+        "禹" => "禸",
+        "初" => "衤",
+        "買" => "罒",
+        "乞" => "𠂉",
+        "滴" => "啇",
+        "｜" => "丨",
+        "ノ" => "丿",
+        "厶" => "ム",
+        "卜" => "ト",
+        other => other,
+    }
+}
+
+/// The components of a kanji, in the shapes they have there.
 pub fn components(conn: &Connection, kanji: &str) -> Result<Vec<String>> {
     let c: Option<String> = conn
         .query_row(
@@ -458,10 +492,14 @@ pub fn components(conn: &Connection, kanji: &str) -> Result<Vec<String>> {
         )
         .optional()?;
     Ok(c.map(|c| {
-        c.split_whitespace()
-            .filter(|x| *x != kanji)
-            .map(String::from)
-            .collect()
+        let mut out: Vec<String> = Vec::new();
+        for x in c.split_whitespace().filter(|x| *x != kanji) {
+            let x = real_shape(x);
+            if x != kanji && !out.iter().any(|o| o == x) {
+                out.push(x.into());
+            }
+        }
+        out
     })
     .unwrap_or_default())
 }

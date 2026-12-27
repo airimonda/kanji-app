@@ -382,8 +382,9 @@
   // First line: the hook, "**shoe mats** (しゅうまつ) = **weekend**". Then the story.
   function mnemonic(text) {
     const bold = (line) => line.split('**').map((part, i) => (i % 2 ? h('strong', null, part) : part));
-    const [hook, ...rest] = text.split('\n');
-    return h('div', { class: 'mnemonic' }, h('p', { class: 'hook' }, bold(hook)), rest.map((line) => h('p', null, bold(line))));
+    // A kanji has two: its parts, then its sound.
+    const line = (text) => h('p', { class: text.includes(' = **') ? 'hook' : null }, bold(text));
+    return h('div', { class: 'mnemonic' }, text.split('\n').map(line));
   }
 
   function writtenRows(item) {
