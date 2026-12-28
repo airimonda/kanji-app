@@ -20,6 +20,12 @@ if [ "$what" != iphone ]; then
     osascript -e 'quit app id "io.github.airimonda.kanjisky.mac"'; sleep 1
   fi
   ditto "build/dd/Build/Products/Release/Kanji Sky.app" "/Applications/Kanji Sky.app"
+  # Xcode adds the build copy to the Mac's app list, where it shows up as a
+  # second Kanji Sky. Take it off the list. That can take the installed app off
+  # too, as both have the same bundle id, so add that one again.
+  lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  "$lsregister" -u "$(cd build/dd/Build/Products/Release && pwd -P)/Kanji Sky.app" > /dev/null 2>&1 || true
+  "$lsregister" -f "/Applications/Kanji Sky.app" || true
   echo "Installed in /Applications."
 fi
 if [ "$what" != mac ]; then
