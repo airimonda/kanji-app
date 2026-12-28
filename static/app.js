@@ -100,6 +100,9 @@
   if (typeof document === 'undefined') return;
 
   const Romaji = window.Romaji;
+  // Only in the Android app: a voice, and a way to send request bodies, which
+  // its web view doesn't pass on to the app.
+  const android = window.KanjiAndroid;
 
   // ------------------------------------------------------------------- helpers
 
@@ -129,13 +132,15 @@
   async function api(method, path, body, limit = 20000) {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), limit);
+    const headers = body === undefined ? {} : { 'Content-Type': 'application/json' };
+    if (android && body !== undefined) headers['X-Kanji-Body'] = android.hold(JSON.stringify(body));
     let res;
     let data = null;
     try {
       res = await fetch(path, {
         method,
         credentials: 'same-origin',
-        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: abort.signal,
       });
@@ -477,7 +482,7 @@
   // ------------------------------------------------------------ sound and cheer
 
   const deviceVoice = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
-  const canSpeak = deviceVoice || 'AudioContext' in window;
+  const canSpeak = android || deviceVoice || 'AudioContext' in window;
   const autoplay = {
     get: () => localStorage.getItem('autoplay') !== 'off',
     set: (on) => localStorage.setItem('autoplay', on ? 'on' : 'off'),
@@ -517,6 +522,7 @@
   }
 
   function speakWithDevice(text) {
+    if (android) return android.speak(text);
     if (!deviceVoice) return;
     const words = new SpeechSynthesisUtterance(text);
     words.lang = 'ja-JP';
@@ -746,6 +752,10 @@
           );
         }
         const k = s.kinds || {};
+        // Nothing studied yet.
+        if (s.wk_level === null && s.stages && STAGE_NAMES.slice(1).every((name) => !s.stages[name])) {
+          v.root.append(h('p', { class: 'notice' }, 'Coming from WaniKani? ', h('a', { href: '#/settings' }, 'Import your progress'), ' before you start.'));
+        }
         v.root.append(
           h(
             'section',
@@ -2266,6 +2276,74 @@
     );
   }
 
+  // Reads the user's own progress from their account; the token is not saved.
+  function wanikaniPanel(v) {
+    const token = h('input', { id: 'wk-token', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', required: true });
+    const start = h('button', { type: 'submit', class: 'primary' }, 'Import');
+    const status = h('p', { role: 'status' });
+    let timer = 0;
+    v.cleanups.push(() => clearTimeout(timer));
+
+    function show(state) {
+      start.disabled = state.running;
+      status.classList.toggle('error', Boolean(state.error));
+      if (state.running) {
+        status.textContent = `Reading ${state.step || 'your account'}… This takes a minute or two.`;
+        timer = setTimeout(check, 1000);
+      } else if (state.error) {
+        status.textContent = state.error;
+      } else if (state.done) {
+        const { level, items, kept, due } = state.done;
+        const parts = [`Imported ${items} items${level ? ` from level ${level}` : ''}.`, `${due} reviews are due now.`];
+        if (kept) parts.push(`${kept} kept the progress you made here.`);
+        status.textContent = parts.join(' ');
+      }
+    }
+    async function check() {
+      try {
+        const state = await api('GET', '/api/import-wanikani');
+        if (v.alive) show(state);
+      } catch (error) {
+        if (v.alive) show({ running: false, error: error.message });
+      }
+    }
+
+    const form = h(
+      'form',
+      null,
+      h('div', { class: 'field' }, h('label', { for: 'wk-token' }, 'WaniKani API token'), token),
+      h('div', { class: 'row' }, start),
+      status,
+    );
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (start.disabled) return;
+      start.disabled = true;
+      try {
+        await api('POST', '/api/import-wanikani', { token: token.value.trim() });
+        token.value = '';
+        if (v.alive) show({ running: true });
+      } catch (error) {
+        if (v.alive) show({ running: false, error: error.message });
+      }
+    });
+    check();
+    return h(
+      'section',
+      null,
+      h('h2', null, 'Import from WaniKani'),
+      h('p', { class: 'muted' }, 'Brings over the stage and next review time of every item, with your own notes and synonyms. Importing again is safe: anything you have reviewed here keeps its progress.'),
+      h(
+        'p',
+        { class: 'muted' },
+        'Make a token on ',
+        h('a', { href: 'https://www.wanikani.com/settings/personal_access_tokens', target: '_blank', rel: 'noopener noreferrer' }, 'WaniKani’s API tokens page'),
+        ' with every permission box empty. It is sent only to WaniKani and never saved.',
+      ),
+      form,
+    );
+  }
+
   function settingsScreen(v) {
     loadInto(
       v,
@@ -2313,7 +2391,7 @@
           save.disabled = false;
         });
         // The browser's own validation reports out-of-range numbers.
-        v.root.append(h('h1', null, 'Settings'), form, syncPanel(v));
+        v.root.append(h('h1', null, 'Settings'), form, wanikaniPanel(v), syncPanel(v));
       },
     );
   }

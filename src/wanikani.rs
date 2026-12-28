@@ -1,5 +1,6 @@
-//! Import the folder written by `export/export_wanikani.py`. The folder is
-//! read-only input. Only the user's own progress, notes and synonyms are used;
+//! Import WaniKani progress: from the folder written by
+//! `export/export_wanikani.py`, which is read-only input, or straight from
+//! the account (`src/wanikani_api.rs`). Only the user's own progress, notes and synonyms are used;
 //! meanings come from the EDRDG dictionaries.
 
 use crate::kana::{is_all_kana, norm_meaning, norm_reading};
@@ -22,12 +23,23 @@ struct Manifest {
 
 /// WaniKani wraps every record in an object with a `data` field.
 #[derive(Deserialize)]
-struct Wrapped<T> {
-    data: T,
+pub(crate) struct Wrapped<T> {
+    pub data: T,
+}
+
+/// Everything an import needs, wherever it came from.
+pub(crate) struct Export {
+    pub exported_at: String,
+    pub level: Option<i64>,
+    pub assignments: Vec<Wrapped<Assignment>>,
+    pub stats: Vec<Wrapped<Stats>>,
+    pub materials: Vec<Wrapped<Material>>,
+    pub subjects: Vec<Subject>,
+    pub levels: serde_json::Value,
 }
 
 #[derive(Deserialize)]
-struct Assignment {
+pub(crate) struct Assignment {
     subject_id: i64,
     srs_stage: i64,
     available_at: Option<String>,
@@ -40,7 +52,7 @@ struct Assignment {
 }
 
 #[derive(Deserialize, Default)]
-struct Stats {
+pub(crate) struct Stats {
     subject_id: i64,
     meaning_correct: i64,
     meaning_incorrect: i64,
@@ -49,7 +61,7 @@ struct Stats {
 }
 
 #[derive(Deserialize)]
-struct Material {
+pub(crate) struct Material {
     subject_id: i64,
     meaning_note: Option<String>,
     reading_note: Option<String>,
@@ -58,20 +70,22 @@ struct Material {
 }
 
 #[derive(Deserialize)]
-struct Subject {
-    id: i64,
-    object: String,
-    level: Option<i64>,
-    characters: Option<String>,
+pub(crate) struct Subject {
+    pub id: i64,
+    pub object: String,
+    pub level: Option<i64>,
+    pub characters: Option<String>,
     #[serde(default)]
-    readings: Vec<SubjectReading>,
+    pub readings: Vec<SubjectReading>,
 }
 
 #[derive(Deserialize)]
-struct SubjectReading {
-    reading: Option<String>,
-    primary: Option<bool>,
-    accepted: Option<bool>,
+pub(crate) struct SubjectReading {
+    pub reading: Option<String>,
+    pub primary: Option<bool>,
+    /// Called `accepted_answer` by the API.
+    #[serde(alias = "accepted_answer")]
+    pub accepted: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -163,15 +177,32 @@ pub fn import(conn: &mut Connection, dir: &Path, now: i64) -> Result<Summary> {
             dir.display()
         );
     }
+    let export = Export {
+        exported_at: manifest.exported_at,
+        level: manifest.wanikani_level,
+        assignments: load(dir, "assignments.json")?,
+        stats: load(dir, "review_statistics.json")?,
+        materials: load(dir, "study_materials.json")?,
+        subjects: load(dir, "subjects.json")?,
+        levels: load(dir, "level_progressions.json")?,
+    };
+    save(conn, export, now)
+}
+
+pub(crate) fn save(conn: &mut Connection, export: Export, now: i64) -> Result<Summary> {
     let (words, kanji, _) = dict::has_dictionaries(conn)?;
     if words == 0 || kanji == 0 {
         bail!("the dictionaries are empty; run `kanji import-dict` first");
     }
-    let assignments: Vec<Wrapped<Assignment>> = load(dir, "assignments.json")?;
-    let stats: Vec<Wrapped<Stats>> = load(dir, "review_statistics.json")?;
-    let materials: Vec<Wrapped<Material>> = load(dir, "study_materials.json")?;
-    let subjects: Vec<Subject> = load(dir, "subjects.json")?;
-    let levels: serde_json::Value = load(dir, "level_progressions.json")?;
+    let Export {
+        exported_at,
+        level,
+        assignments,
+        stats,
+        materials,
+        subjects,
+        levels,
+    } = export;
     let subjects: HashMap<i64, Subject> = subjects.into_iter().map(|s| (s.id, s)).collect();
     let stats: HashMap<i64, Stats> = stats
         .into_iter()
@@ -381,10 +412,10 @@ pub fn import(conn: &mut Connection, dir: &Path, now: i64) -> Result<Summary> {
         *sum.kinds.entry(kind.to_string()).or_default() += 1;
         *sum.stages.entry(stage).or_default() += 1;
     }
-    if let Some(level) = manifest.wanikani_level {
+    if let Some(level) = level {
         db::set_meta(&tx, "wk_level", &level.to_string())?;
     }
-    db::set_meta(&tx, "wk_exported_at", &manifest.exported_at)?;
+    db::set_meta(&tx, "wk_exported_at", &exported_at)?;
     db::set_meta(&tx, "wk_level_progressions", &levels.to_string())?;
     sum.due = items::due_count(&tx, now)?;
     tx.commit()?;

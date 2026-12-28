@@ -61,6 +61,8 @@ Imported words and kanji without a dictionary meaning are left out of study (`SH
 | `src/course.rs` | 72-level course built from the dictionaries; opening levels, unlocking words. |
 | `src/game.rs` | XP, streak, badges, activity; derived from the review log, never stored. |
 | `src/wanikani.rs` | Export import. Progress made in this app wins over a re-import. |
+| `src/wanikani_api.rs` | The same import straight from the account, for Settings in the app. |
+| `src/android.rs`, `native/Android/` | JNI functions, one Java activity and `build.sh` (no Gradle) for the APK. |
 | `src/server.rs` | axum routes, access guard, settings, LAN key. |
 | `src/sync.rs` | Change times (triggers), merging and messages for syncing two devices. |
 | `src/ffi.rs` | C functions the Mac and iPhone apps call. |
@@ -173,6 +175,18 @@ Don't commit these files. Add them to `.gitignore`.
 - A free Apple account's installs expire after 7 days: run `native/install.sh iphone` again.
   `native/renew.sh on` does it hourly by launchd when 3 days or less are left; it builds committed `main`.
 - Debug builds take `KANJI_DB`, `KANJI_TEST_CODE` and `KANJI_TEST_PORT` for tests on copies.
+
+## Android app (`native/Android/`)
+
+- A web view asks for `https://localhost/…`; `shouldInterceptRequest` answers from the core. It gets no
+  request bodies, so `api()` in app.js hands them over first (`KanjiAndroid.hold`, header `X-Kanji-Body`).
+- Android's web view has no `speechSynthesis`: `KanjiAndroid.speak` uses the phone's voice.
+- No sync, no Claude, no Kokoro clips there. The APK holds only the dictionaries (`make-seed.sh`), never
+  the owner's items, texts or progress.
+- The signing key lives outside the repo. Losing it means nobody can update without uninstalling.
+- `build.sh debug` makes a separate app that `chrome://inspect` can open.
+- The import in Settings (`/api/import-wanikani`) runs in the background; the page polls it. The token
+  goes only to api.wanikani.com and is never stored. It works in every version of the app.
 
 ## WaniKani export format (from `export/export_wanikani.py`)
 

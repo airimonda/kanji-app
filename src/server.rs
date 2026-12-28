@@ -3,7 +3,7 @@
 use crate::course::{self, Course, Progress, TIERS};
 use crate::items::{self, Edit, Filter, SHOWN};
 use crate::llm::{self, Llm};
-use crate::{components, db, dict, game, meaning, srs, voice};
+use crate::{components, db, dict, game, meaning, srs, voice, wanikani, wanikani_api};
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{Local, TimeZone};
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -27,14 +27,38 @@ pub struct App {
     course: OnceLock<Course>,
     /// The `claude` command, if it is installed.
     llm: Option<Llm>,
+    /// Where WaniKani progress is read from; tests use their own.
+    wanikani: String,
+    import: Mutex<ImportState>,
+}
+
+/// The import from a WaniKani account, which runs in the background.
+#[derive(Clone, Default, Serialize)]
+struct ImportState {
+    running: bool,
+    /// What is being read now.
+    step: String,
+    error: Option<String>,
+    done: Option<Value>,
 }
 
 type Shared = State<Arc<App>>;
 
 impl App {
     pub fn new(conn: Connection, key: Option<String>, llm: Option<Llm>) -> Arc<App> {
+        App::with_wanikani(conn, key, llm, wanikani_api::API)
+    }
+
+    pub fn with_wanikani(
+        conn: Connection,
+        key: Option<String>,
+        llm: Option<Llm>,
+        wanikani: &str,
+    ) -> Arc<App> {
         Arc::new(App {
             llm,
+            wanikani: wanikani.into(),
+            import: Mutex::default(),
             conn: Mutex::new(conn),
             key,
             course: OnceLock::new(),
@@ -44,6 +68,10 @@ impl App {
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // Changes are made in transactions, so the data is fine after a panic.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn import(&self) -> MutexGuard<'_, ImportState> {
+        self.import.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn course(&self, conn: &Connection) -> Result<&Course> {
@@ -150,6 +178,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/levels/{level}/open", post(open_level))
         .route("/api/progress", get(progress))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route(
+            "/api/import-wanikani",
+            get(import_state).post(import_wanikani),
+        )
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -283,6 +315,56 @@ async fn put_settings(State(app): Shared, Json(new): Json<HashMap<String, i64>>)
         db::set_meta(&conn, name, &value.to_string())?;
     }
     Ok(Json(settings_json(&conn)?))
+}
+
+// ---------------------------------------------------------------- WaniKani
+
+#[derive(Deserialize)]
+struct Token {
+    token: String,
+}
+
+/// Starts the import and answers at once; the page then asks how it goes.
+async fn import_wanikani(State(app): Shared, Json(t): Json<Token>) -> Api {
+    {
+        let mut state = app.import();
+        if state.running {
+            return Err(anyhow::anyhow!("an import is already running").into());
+        }
+        *state = ImportState {
+            running: true,
+            ..Default::default()
+        };
+    }
+    std::thread::spawn(move || {
+        let work = || -> Result<Value> {
+            let export = wanikani_api::download(&app.wanikani, &t.token, |step| {
+                app.import().step = step.into();
+            })?;
+            let level = export.level;
+            let sum = wanikani::save(&mut app.db(), export, db::now())?;
+            Ok(json!({
+                "level": level,
+                "items": sum.created + sum.updated,
+                "kept": sum.kept_local,
+                "due": sum.due,
+            }))
+        };
+        // A panic must not leave the import "running" for ever.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the import stopped unexpectedly")));
+        let mut state = app.import();
+        *state = ImportState::default();
+        match result {
+            Ok(done) => state.done = Some(done),
+            Err(e) => state.error = Some(format!("{e:#}")),
+        }
+    });
+    Ok(Json(json!({ "running": true })))
+}
+
+async fn import_state(State(app): Shared) -> Api {
+    Ok(Json(serde_json::to_value(&*app.import())?))
 }
 
 // ---------------------------------------------------------------- home

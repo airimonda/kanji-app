@@ -1,5 +1,7 @@
 //! Personal kanji and vocabulary SRS. See CLAUDE.md for the plan.
 pub mod anchors;
+#[cfg(target_os = "android")]
+mod android;
 pub mod components;
 pub mod course;
 pub mod db;
@@ -15,3 +17,4 @@ pub mod srs;
 pub mod sync;
 pub mod voice;
 pub mod wanikani;
+pub mod wanikani_api;
