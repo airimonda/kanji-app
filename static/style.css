@@ -24,6 +24,9 @@
   --near: #ffd566;
   --jp: "Hiragino Maru Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
   accent-color: var(--fill);
+  /* Height of the status bar and Dynamic Island. Whatever is topmost makes room
+     for it and sets it to 0 for what follows. */
+  --top: env(safe-area-inset-top, 0px);
 }
 
 /* Stages */
@@ -49,12 +52,15 @@ body {
 [lang="ja"] { font-family: var(--jp); }
 
 .screen, footer, .notice { --page: 44rem; padding-inline: max(16px, calc(50% - var(--page) / 2)); }
-.screen { padding-top: 20px; }
+.screen { padding-top: calc(20px + var(--top)); }
+/* Keeps scrolled content out from under the clock and the Dynamic Island. */
+body::before { content: ""; position: fixed; inset: 0 0 auto; z-index: 4; height: env(safe-area-inset-top, 0px); background: var(--ground); pointer-events: none; }
+body:has(.bleed.first)::before { background: none; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
 .screen.wide-page { --page: 70rem; }
 main:has(.wide-page) + footer { --page: 70rem; }
 /* Colour fields reach the edges of the window. */
 .bleed { margin-inline: calc(50% - 50vw); padding-inline: max(16px, calc(50vw - var(--page) / 2)); }
-.bleed.first { margin-top: -20px; }
+.bleed.first { margin-top: calc(-20px - var(--top)); }
 
 a { color: var(--accent); }
 h1 { font-size: 2.1rem; line-height: 1.08; font-weight: 800; margin: 4px 0 8px; }
@@ -70,7 +76,7 @@ code { background: var(--soft); border-radius: 6px; padding: 1px 6px; }
 .panel :focus-visible, header :focus-visible { outline-color: #ffffff; }
 
 /* Navigation: a tab bar at the bottom of a phone, a bar on top elsewhere */
-header { background: var(--deep); padding: 12px max(16px, calc(50% - 35rem)); }
+header { background: var(--deep); padding: calc(12px + var(--top)) max(16px, calc(50% - 35rem)) 12px; }
 nav { display: flex; gap: 6px; }
 nav a { display: flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 22px; color: #ffffff; font-weight: 600; text-decoration: none; }
 nav a:last-child { margin-left: auto; }
@@ -85,9 +91,15 @@ nav svg { display: none; fill: none; stroke: currentColor; stroke-width: 2.2; st
   nav a[aria-current="page"] svg { background: var(--soft); }
   body:not(.in-session) { padding-bottom: 84px; }
 }
+@media not (max-width: 40rem) {
+  body:not(.in-session) > header ~ * { --top: 0px; }
+  body:not(.in-session)::before { background: var(--deep); }
+}
 body.in-session header, body.in-session footer { display: none; }
 footer { margin-top: 40px; padding-block: 12px 20px; color: var(--muted); font-size: .8125rem; }
 .notice { margin: 0; padding-block: 10px; background: var(--surface); }
+body > .notice { padding-top: calc(10px + var(--top)); }
+body > .notice:not([hidden]) ~ * { --top: 0px; }
 .screen .notice { border-radius: 16px; padding-inline: 16px; }
 
 /* Controls */
@@ -170,7 +182,7 @@ h1 [lang="ja"] { font-weight: 500; }
 .halves { display: flex; flex-wrap: wrap; gap: 0 56px; }
 .halves > section { flex: 1 1 20rem; }
 @media (max-width: 40rem) {
-  .hero { grid-template: "title" "sky" "side" / minmax(0, 1fr); padding-top: env(safe-area-inset-top); }
+  .hero { grid-template: "title" "sky" "side" / minmax(0, 1fr); }
   .hero .figure { max-height: 44vh; }
   .hero .go-row { margin-top: 0; }
   .jlpt { gap: 6px 16px; margin-top: 18px; }
@@ -241,7 +253,7 @@ th, td { text-align: left; padding: 3px 16px 3px 0; font-variant-numeric: tabula
 .badges .meter-track { height: 8px; margin-top: 5px; }
 
 /* Cards: manuscript squares on a field in the colour of the kind of item */
-.panel { background: var(--panel); color: #ffffff; padding-block: calc(10px + env(safe-area-inset-top)) 52px; }
+.panel { background: var(--panel); color: #ffffff; padding-block: calc(10px + var(--top)) 52px; }
 .card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding-block: 26px; background: var(--panel); color: #ffffff; text-align: center; }
 [data-kind="vocab"] { background: #0f5560; }
 [data-kind="component"] { background: #6b4210; }
@@ -318,7 +330,7 @@ rt { font-size: .32em; }
 .level-up a { color: inherit; }
 
 /* End of a round */
-.finish-hero { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-block: calc(34px + env(safe-area-inset-top)) 30px; background: var(--panel); text-align: center; }
+.finish-hero { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-block: calc(34px + var(--top)) 30px; background: var(--panel); text-align: center; }
 .finish-art { width: 100%; }
 .finish-art .star { --size: 150px; }
 .finish-art .figure { max-width: 21rem; max-height: 40vh; margin: 0 auto 6px; }
