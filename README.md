@@ -8,16 +8,16 @@ browser, and can be used from a phone on the same Wi-Fi.
 - **Levels.** All 2,136 jōyō kanji in 72 levels, grouped into N5 to N1, each
   with common words that use its kanji. Every level is a constellation and every
   kanji is a star in it. Stars get brighter with each stage, and a line lights up
-  when both its kanji reach guru. Each level groups kanji by meaning, such
+  when both its kanji glow. Each level groups kanji by meaning, such
   as nature, travel or money, with the most common ones first. The grouping is
   this project's own, on top of the classes and frequencies in KANJIDIC2.
   The N5 to N1 labels are rough: no official list exists.
-- **Stages.** Items climb from apprentice through guru, master and enlightened to
-  burned, with longer waits each time. When a kanji reaches guru, words made only
+- **Stages.** Items climb from spark through glow, bright and brilliant to
+  gold, with longer waits each time. When a kanji reaches glow, words made only
   of kanji you know move into your lessons. A level is passed when 90% of its
-  kanji reach guru.
+  kanji reach glow.
 - **Rounds.** Reviews come in short rounds, shakiest items first, and at most 50
-  a day (change it in settings). The rest wait. An item at guru or higher that you
+  a day (change it in settings). The rest wait. An item at glow or higher that you
   still know after a long delay skips the waits it has already sat out.
 - **Readings in words.** A kanji card asks only its meaning. Its on'yomi and
   kun'yomi are practised in the words that use it.

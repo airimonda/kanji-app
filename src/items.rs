@@ -598,11 +598,11 @@ pub fn stage_range(name: &str) -> Option<(i64, i64)> {
     Some(match name {
         "" => (0, 9),
         "lesson" => (0, 0),
-        "apprentice" => (1, 4),
-        "guru" => (5, 6),
-        "master" => (7, 7),
-        "enlightened" => (8, 8),
-        "burned" => (9, 9),
+        "spark" => (1, 4),
+        "glow" => (5, 6),
+        "bright" => (7, 7),
+        "brilliant" => (8, 8),
+        "gold" => (9, 9),
         _ => return None,
     })
 }

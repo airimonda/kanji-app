@@ -167,7 +167,7 @@
   }
 
   const KIND_LABEL = { component: 'component', kanji: 'kanji', vocab: 'vocabulary' };
-  const STAGE_NAMES = ['lesson', 'apprentice', 'guru', 'master', 'enlightened', 'burned'];
+  const STAGE_NAMES = ['lesson', 'spark', 'glow', 'bright', 'brilliant', 'gold'];
   const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
   function svg(tag, attrs, ...children) {
@@ -188,11 +188,11 @@
       });
     };
     const parts = {
-      apprentice: () => [dot(3.2)],
-      guru: () => [dot(4.6)],
-      master: () => [spark(8.5)],
-      enlightened: () => [dot(7.5, 'halo'), spark(11)],
-      burned: () => [dot(8.5, 'halo'), spark(12)],
+      spark: () => [dot(3.2)],
+      glow: () => [dot(4.6)],
+      bright: () => [spark(8.5)],
+      brilliant: () => [dot(7.5, 'halo'), spark(11)],
+      gold: () => [dot(8.5, 'halo'), spark(12)],
     }[stage];
     return svg('g', { class: 'mark', 'data-stage': stage }, parts ? parts() : dot(2.8, 'ring'));
   }
@@ -204,7 +204,7 @@
   }
 
   // The figure of a level, one star per kanji. A line is lit once both its
-  // stars are at guru, so the picture appears as the kanji stick.
+  // stars glow, so the picture appears as the kanji stick.
   // `named` maps a star's index to the kanji written next to it.
   function figure(name, stages, { small, label, named } = {}) {
     const { points, lines } = Stars.lay(name, stages.length);
@@ -246,7 +246,7 @@
     const { status, kanji } = level;
     const resting = 'Tap a star to see its kanji.';
     const caption = h('p', { class: 'sky-caption', 'aria-live': 'polite' }, resting);
-    const el = figure(status.name, kanji.map((x) => x.stage), { label: `${status.name}: ${status.known} of ${status.total} kanji at guru` });
+    const el = figure(status.name, kanji.map((x) => x.stage), { label: `${status.name}: ${status.known} of ${status.total} kanji glowing` });
     const { points } = Stars.lay(status.name, kanji.length);
     let chip = null;
     let shown = -1;
@@ -278,11 +278,11 @@
 
   function stageName(stage) {
     if (stage <= 0) return 'lesson';
-    if (stage <= 4) return 'apprentice';
-    if (stage <= 6) return 'guru';
-    if (stage === 7) return 'master';
-    if (stage === 8) return 'enlightened';
-    return 'burned';
+    if (stage <= 4) return 'spark';
+    if (stage <= 6) return 'glow';
+    if (stage === 7) return 'bright';
+    if (stage === 8) return 'brilliant';
+    return 'gold';
   }
 
   function fmtTime(t) {
@@ -729,7 +729,7 @@
               status ? h('a', { class: 'lead', href: `#/levels/${status.level}` }, `${jlpt}, level ${level.place} of ${group.levels}`) : null,
               h('h1', null, status ? [status.name, ' ', h('span', { lang: 'ja' }, status.name_ja)] : 'Every constellation is complete'),
               status && status.theme ? h('p', { class: 'theme' }, status.theme) : null,
-              status ? h('p', { class: 'muted' }, `${missing} more kanji at guru to complete it`) : null,
+              status ? h('p', { class: 'muted' }, `${missing} more glowing kanji to complete it`) : null,
             ),
             level ? sky(level) : null,
             h(
@@ -742,7 +742,7 @@
                 go('#/lessons', !s.due && s.lessons > 0 && left > 0, s.lessons ? 'Learn new' : 'No lessons', lessonSub),
               ),
               level
-                ? h('div', { class: 'jlpt' }, meter(`${jlpt} kanji`, ...group.kanji), meter(`${jlpt} words`, ...group.words), h('p', { class: 'muted small' }, 'At guru or higher'))
+                ? h('div', { class: 'jlpt' }, meter(`${jlpt} kanji`, ...group.kanji), meter(`${jlpt} words`, ...group.words), h('p', { class: 'muted small' }, 'Glowing or brighter'))
                 : null,
             ),
           ),
@@ -877,7 +877,7 @@
               {
                 class: `${note ? 'begun' : ''} ${now ? 'current' : ''}`,
                 href: `#/levels/${l.level}`,
-                'aria-label': `Level ${l.level}, ${l.name}${l.theme ? `, ${l.theme}` : ''}, ${l.known} of ${l.total} kanji at guru${l.passed ? ', complete' : ''}${now ? ', current level' : ''}`,
+                'aria-label': `Level ${l.level}, ${l.name}${l.theme ? `, ${l.theme}` : ''}, ${l.known} of ${l.total} kanji glowing${l.passed ? ', complete' : ''}${now ? ', current level' : ''}`,
               },
               figure(l.name, stages, { small: true }),
               h('span', { class: 'sky-name' }, l.name, ' ', h('span', { lang: 'ja' }, l.name_ja)),
@@ -891,7 +891,7 @@
         v.root.append(
           h('div', { class: 'sky-tabs', role: 'group', 'aria-label': 'JLPT level' }, tabs),
           body,
-          h('p', { class: 'muted small' }, 'A constellation is complete when 90% of its kanji reach guru. Open any level you like. JLPT groups are estimates, because no official list exists.'),
+          h('p', { class: 'muted small' }, 'A constellation is complete when 90% of its kanji glow. Open any level you like. JLPT groups are estimates, because no official list exists.'),
         );
       },
     );
@@ -925,7 +925,7 @@
             status.textContent = 'Opening…';
             try {
               const added = await api('POST', `/api/levels/${s.level}/open`, {});
-              if (v.alive) levelScreen(v, number, `Added ${added.kanji} kanji and ${added.words} words to your lessons. More words open as kanji reach guru.`);
+              if (v.alive) levelScreen(v, number, `Added ${added.kanji} kanji and ${added.words} words to your lessons. More words open as kanji start to glow.`);
             } catch (error) {
               status.textContent = error.message;
               action.disabled = false;
@@ -949,7 +949,7 @@
               h('span', { class: 'muted' }, `${d.tier}, level ${d.place} of ${d.group.levels}`),
               h('h1', null, s.name, ' ', h('span', { lang: 'ja' }, s.name_ja)),
               s.theme ? h('p', { class: 'theme' }, s.theme) : null,
-              meter(s.passed ? 'Complete' : 'Kanji at guru', s.known, s.needed, s.passed ? `${s.known} of ${s.total} at guru` : `${s.known} of ${s.needed} to complete it`),
+              meter(s.passed ? 'Complete' : 'Glowing kanji', s.known, s.needed, s.passed ? `${s.known} of ${s.total} glowing` : `${s.known} of ${s.needed} to complete it`),
             ),
           ),
           action || '',
@@ -1519,7 +1519,7 @@
       const name = { review: 'Round', lesson: 'Lesson', practice: 'Practice' }[mode];
       const title = perfect && mode === 'review' ? 'Perfect round' : `${name} done`;
       const gains = made.map((job) => job.result && job.item && { ...job.result, item: job.item }).filter((g) => g && g.to_stage > g.from_stage && stageName(g.from_stage) !== g.stage_name);
-      const art = h('div', { class: 'finish-art' }, star(perfect ? 'burned' : 'enlightened', { extra: 'press' }));
+      const art = h('div', { class: 'finish-art' }, star(perfect ? 'gold' : 'brilliant', { extra: 'press' }));
       finished.replaceChildren(
         h(
           'div',

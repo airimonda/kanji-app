@@ -2,8 +2,8 @@
 //!
 //! Stages use the same 0-9 numbering as a WaniKani export so imported items
 //! keep their place:
-//!   0 = waiting in lessons, 1-4 = apprentice, 5-6 = guru, 7 = master,
-//!   8 = enlightened, 9 = burned (no more reviews).
+//!   0 = waiting in lessons, 1-4 = spark, 5-6 = glow, 7 = bright,
+//!   8 = brilliant, 9 = gold (no more reviews).
 
 use crate::kana::norm_reading;
 
@@ -32,16 +32,16 @@ pub fn next_review(now: i64, stage: i64) -> Option<i64> {
 pub fn stage_name(stage: i64) -> &'static str {
     match stage {
         0 => "lesson",
-        1..=4 => "apprentice",
-        5 | 6 => "guru",
-        7 => "master",
-        8 => "enlightened",
-        _ => "burned",
+        1..=4 => "spark",
+        5 | 6 => "glow",
+        7 => "bright",
+        8 => "brilliant",
+        _ => "gold",
     }
 }
 
 /// New stage after a review. A clean answer moves up one stage. Each pair of
-/// wrong answers moves down one stage, twice as far once past apprentice.
+/// wrong answers moves down one stage, twice as far once past spark.
 pub fn grade(stage: i64, meaning_wrong: i64, reading_wrong: i64) -> i64 {
     let wrong = meaning_wrong + reading_wrong;
     if wrong == 0 {
@@ -52,7 +52,7 @@ pub fn grade(stage: i64, meaning_wrong: i64, reading_wrong: i64) -> i64 {
     (stage - steps * penalty).max(1)
 }
 
-/// Like `grade`, for a review done `late` seconds after it was due. From guru
+/// Like `grade`, for a review done `late` seconds after it was due. From glow
 /// up, a clean answer also skips every wait that has already gone by:
 /// remembering a word after three months proves more than its next two-week
 /// wait would. A skip never burns an item.
@@ -123,9 +123,9 @@ mod tests {
         assert_eq!(grade_late(5, 0, 0, 0), 6);
         assert_eq!(grade_late(5, 0, 0, 7 * day), 7); // waited 14 days
         assert_eq!(grade_late(5, 0, 0, 80 * day), 8);
-        assert_eq!(grade_late(7, 0, 0, 400 * day), 8); // never skips to burned
+        assert_eq!(grade_late(7, 0, 0, 400 * day), 8); // never skips to gold
         assert_eq!(grade_late(8, 0, 0, 0), 9);
-        assert_eq!(grade_late(3, 0, 0, 80 * day), 4); // apprentice climbs as usual
+        assert_eq!(grade_late(3, 0, 0, 80 * day), 4); // spark climbs as usual
         assert_eq!(grade_late(6, 1, 0, 80 * day), 4);
     }
     #[test]
