@@ -116,12 +116,15 @@ Don't commit these files. Add them to `.gitignore`.
 - Intervals after reaching a stage: 1: 4h, 2: 8h, 3: 1d, 4: 2d, 5: 1w, 6: 2w, 7: 30d, 8: 120d.
   Round the next review down to the hour.
 - Grading: no wrong answers moves up one stage. Otherwise drop `ceil(wrong/2)` stages,
-  doubled at stage 5 and above, never below 1.
+  doubled at stage 5 and above, never below 1. From stage 5, a clean late review also skips every
+  wait already gone by, up to stage 8 (`grade_late`).
+- `daily_review_limit` (default 50) caps reviews per day; the rest wait, shakiest first.
 - Meaning check (generous): word forms, longer wordings, typos that aren't real words, every
   dictionary sense, and synonyms (glosses JMdict lists side by side) are all correct. A typo that
   is another real word ("night" for "light") is "close": shake the box, don't mark wrong.
   Reading check: exact in hiragana (katakana normalised).
-- Vocab and kanji ask meaning and reading; components ask meaning only. An item with no
+- Vocab asks meaning and reading; kanji and components ask meaning only (the owner found kanji
+  readings inefficient: words practise them). An item with no
   accepted answers (for example an imported radical I haven't named yet) is self-graded:
   show it, reveal, then I press "knew it" or "didn't".
 

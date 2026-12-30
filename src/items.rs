@@ -63,10 +63,11 @@ impl Item {
         })
     }
 
-    /// Components have no reading, and typing the reading of a word that is
-    /// already written in kana would be pointless.
+    /// Only words ask for a reading: they practise the on'yomi and kun'yomi of
+    /// their kanji in use, so a kanji card asks its meaning only. Typing the
+    /// reading of a word already written in kana would be pointless.
     pub fn asks_reading(&self) -> bool {
-        self.kind != "component" && !is_all_kana(&self.characters)
+        self.kind == "vocab" && !is_all_kana(&self.characters)
     }
 
     /// What a review asks. A part without accepted answers is self-graded.
@@ -348,7 +349,8 @@ pub fn grade(
     } else {
         0
     };
-    let to = srs::grade(item.stage, meaning_wrong, reading_wrong);
+    let late = now - item.available_at.unwrap_or(now);
+    let to = srs::grade_late(item.stage, meaning_wrong, reading_wrong, late);
     let available_at = srs::next_review(now, to);
     let prev = Progress {
         stage: item.stage,

@@ -52,6 +52,21 @@ pub fn grade(stage: i64, meaning_wrong: i64, reading_wrong: i64) -> i64 {
     (stage - steps * penalty).max(1)
 }
 
+/// Like `grade`, for a review done `late` seconds after it was due. From guru
+/// up, a clean answer also skips every wait that has already gone by:
+/// remembering a word after three months proves more than its next two-week
+/// wait would. A skip never burns an item.
+pub fn grade_late(stage: i64, meaning_wrong: i64, reading_wrong: i64, late: i64) -> i64 {
+    let mut to = grade(stage, meaning_wrong, reading_wrong);
+    if stage >= 5 && to > stage {
+        let waited = interval_hours(stage).unwrap_or(0) * 3600 + late;
+        while to < BURNED - 1 && interval_hours(to).is_some_and(|h| waited >= h * 3600) {
+            to += 1;
+        }
+    }
+    to
+}
+
 #[derive(Debug, serde::Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Verdict {
@@ -101,6 +116,17 @@ mod tests {
         assert_eq!(grade(6, 1, 0), 4);
         assert_eq!(grade(6, 2, 1), 2);
         assert_eq!(grade(2, 3, 3), 1);
+    }
+    #[test]
+    fn late_reviews_skip_waits_already_served() {
+        let day = 86400;
+        assert_eq!(grade_late(5, 0, 0, 0), 6);
+        assert_eq!(grade_late(5, 0, 0, 7 * day), 7); // waited 14 days
+        assert_eq!(grade_late(5, 0, 0, 80 * day), 8);
+        assert_eq!(grade_late(7, 0, 0, 400 * day), 8); // never skips to burned
+        assert_eq!(grade_late(8, 0, 0, 0), 9);
+        assert_eq!(grade_late(3, 0, 0, 80 * day), 4); // apprentice climbs as usual
+        assert_eq!(grade_late(6, 1, 0, 80 * day), 4);
     }
     #[test]
     fn next_review_rounds_down_to_the_hour() {

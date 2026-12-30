@@ -224,9 +224,10 @@ async fn guard(State(app): Shared, req: Request, next: Next) -> Response {
 // ---------------------------------------------------------------- settings
 
 /// Name, default, smallest and largest value.
-const SETTINGS: [(&str, i64, i64, i64); 4] = [
+const SETTINGS: [(&str, i64, i64, i64); 5] = [
     ("lesson_batch", 5, 1, 50),
     ("daily_lesson_limit", 20, 0, 1000),
+    ("daily_review_limit", 50, 0, 1000),
     ("session_size", 20, 0, 1000),
     ("daily_goal", 150, 10, 5000),
 ];
@@ -238,22 +239,41 @@ fn setting(conn: &Connection, name: &str) -> Result<i64> {
         .unwrap_or(default))
 }
 
+/// The start of today in local time.
+fn midnight(now: i64) -> i64 {
+    Local
+        .timestamp_opt(now, 0)
+        .single()
+        .and_then(|t| t.date_naive().and_hms_opt(0, 0, 0))
+        .and_then(|t| Local.from_local_datetime(&t).earliest())
+        .map_or(now - now.rem_euclid(86400), |t| t.timestamp())
+}
+
+/// How many of the due reviews are for today. The rest wait for later days, so
+/// a backlog never lands all at once.
+fn reviews_left(conn: &Connection, now: i64, due: i64) -> Result<i64> {
+    let limit = setting(conn, "daily_review_limit")?;
+    if limit == 0 {
+        return Ok(due);
+    }
+    let done = items::count(
+        conn,
+        "SELECT count(*) FROM review_log WHERE at >= ?1",
+        [midnight(now)],
+    )?;
+    Ok((limit - done).clamp(0, due))
+}
+
 /// Lessons still allowed today (local time); None means no limit.
 fn lessons_left(conn: &Connection, now: i64) -> Result<Option<i64>> {
     let limit = setting(conn, "daily_lesson_limit")?;
     if limit == 0 {
         return Ok(None);
     }
-    let midnight = Local
-        .timestamp_opt(now, 0)
-        .single()
-        .and_then(|t| t.date_naive().and_hms_opt(0, 0, 0))
-        .and_then(|t| Local.from_local_datetime(&t).earliest())
-        .map_or(now - now.rem_euclid(86400), |t| t.timestamp());
     let done = items::count(
         conn,
         "SELECT count(*) FROM item WHERE started_at >= ?1",
-        [midnight],
+        [midnight(now)],
     )?;
     Ok(Some((limit - done).max(0)))
 }
@@ -353,6 +373,7 @@ async fn summary(State(app): Shared) -> Api {
         "session_size": setting(&conn, "session_size")?,
         "now": now,
         "due": due,
+        "due_today": reviews_left(&conn, now, due)?,
         "lessons": lessons,
         "lessons_left_today": left,
         "next_review_at": next,
@@ -370,14 +391,26 @@ fn views(conn: &Connection, list: Vec<items::Item>) -> Result<Vec<items::ItemVie
     list.into_iter().map(|i| items::view(conn, i)).collect()
 }
 
-async fn reviews(State(app): Shared) -> Api {
+#[derive(Deserialize)]
+struct ReviewQuery {
+    /// Go on after today's share is done.
+    #[serde(default)]
+    more: bool,
+}
+
+async fn reviews(State(app): Shared, Query(q): Query<ReviewQuery>) -> Api {
     let conn = app.db();
     let now = db::now();
     let size = setting(&conn, "session_size")?;
-    let list = views(&conn, items::due(&conn, now, (size > 0).then_some(size))?)?;
-    Ok(Json(
-        json!({ "total": items::due_count(&conn, now)?, "items": list }),
-    ))
+    let total = items::due_count(&conn, now)?;
+    let open = if q.more {
+        total
+    } else {
+        reviews_left(&conn, now, total)?
+    };
+    let round = if size > 0 { size.min(open) } else { open };
+    let list = views(&conn, items::due(&conn, now, Some(round))?)?;
+    Ok(Json(json!({ "total": total, "items": list })))
 }
 
 #[derive(Deserialize)]

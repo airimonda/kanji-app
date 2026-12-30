@@ -16,7 +16,11 @@ browser, and can be used from a phone on the same Wi-Fi.
   burned, with longer waits each time. When a kanji reaches guru, words made only
   of kanji you know move into your lessons. A level is passed when 90% of its
   kanji reach guru.
-- **Rounds.** Reviews come in short rounds, shakiest items first.
+- **Rounds.** Reviews come in short rounds, shakiest items first, and at most 50
+  a day (change it in settings). The rest wait. An item at guru or higher that you
+  still know after a long delay skips the waits it has already sat out.
+- **Readings in words.** A kanji card asks only its meaning. Its on'yomi and
+  kun'yomi are practised in the words that use it.
 - **Rewards.** XP, a daily goal, a streak that forgives one missed day, badges and
   an activity calendar.
 - **Trouble spots.** Practise the items you miss most without changing their schedule.

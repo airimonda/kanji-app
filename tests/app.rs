@@ -586,3 +586,32 @@ async fn access_rules() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn a_backlog_is_spread_over_days() {
+    let t = Temp::new("backlog");
+    let mut conn = t.db();
+    t.export();
+    wanikani::import(&mut conn, &t.0, db::now()).unwrap();
+    let kanji = items::by_wk_id(&conn, 2).unwrap().unwrap();
+    assert_eq!(kanji.parts().len(), 1); // the words ask the readings
+    let app = server::router(server::App::new(conn, None, None));
+    let limit = json!({"daily_review_limit": 1});
+    call(&app, "PUT", "/api/settings", limit).await;
+
+    let (_, s) = call(&app, "GET", "/api/summary", Value::Null).await;
+    assert_eq!((&s["due"], &s["due_today"]), (&json!(2), &json!(1)));
+    let (_, r) = call(&app, "GET", "/api/reviews", Value::Null).await;
+    assert_eq!(r["items"].as_array().unwrap().len(), 1);
+    let body = json!({"id": r["items"][0]["id"], "meaning_wrong": 0, "reading_wrong": 0});
+    let (st, _) = call(&app, "POST", "/api/grade", body).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, s) = call(&app, "GET", "/api/summary", Value::Null).await;
+    assert_eq!((&s["due"], &s["due_today"]), (&json!(1), &json!(0)));
+    let count = |v: &Value| v["items"].as_array().unwrap().len();
+    let (_, r) = call(&app, "GET", "/api/reviews", Value::Null).await;
+    assert_eq!((count(&r), &r["total"]), (0, &json!(1)));
+    let (_, r) = call(&app, "GET", "/api/reviews?more=true", Value::Null).await;
+    assert_eq!(count(&r), 1);
+}

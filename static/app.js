@@ -698,11 +698,13 @@
         const go = (href, next, label, sub) => h('a', { class: `go ${next ? 'next' : ''}`, href }, h('b', null, label), h('span', { class: 'small' }, sub));
         const left = s.lessons_left_today;
         const lessonSub = !s.lessons ? 'open a level for more' : left > 0 ? `${s.lessons} waiting` : 'daily limit reached';
-        const round = s.session_size ? Math.min(s.session_size, s.due) : s.due;
+        const round = s.session_size ? Math.min(s.session_size, s.due_today) : s.due_today;
         const reviewSub = s.due
-          ? s.due === round
-            ? 'all that is due'
-            : `${s.due} are due`
+          ? !s.due_today
+            ? 'the rest can wait'
+            : s.due === round
+              ? 'all that is due'
+              : `${s.due_today} left today`
           : s.next_review_at
             ? `next ${fmtNext(s.next_review_at)}`
             : 'nothing scheduled';
@@ -730,7 +732,7 @@
               h(
                 'div',
                 { class: 'go-row' },
-                go('#/reviews', s.due > 0, s.due ? `Review ${round}` : 'No reviews', reviewSub),
+                go('#/reviews', s.due_today > 0, s.due_today ? `Review ${round}` : s.due ? 'Done for today' : 'No reviews', reviewSub),
                 go('#/lessons', !s.due && s.lessons > 0 && left > 0, s.lessons ? 'Learn new' : 'No lessons', lessonSub),
               ),
               level
@@ -1159,7 +1161,7 @@
       quizArea.dataset.part = card.part;
       // The other half is only a visual cue, so screen readers skip it.
       const half = (label, on) => (on ? h('strong', null, label) : h('span', { 'aria-hidden': 'true' }, label));
-      band.replaceChildren(half('Meaning', !reading), card.item.kind === 'component' ? '' : half('Reading', reading));
+      band.replaceChildren(half('Meaning', !reading), card.item.parts.some((p) => p.part === 'reading') ? half('Reading', reading) : '');
       input.value = '';
       lockedValue = '';
       input.lang = reading ? 'ja' : 'en';
@@ -1542,7 +1544,7 @@
             today.replaceChildren(
               h('h2', null, 'Today'),
               goalMeter(s.xp_today, s.daily_goal),
-              h('p', { class: 'muted' }, `${streakText(s.streak)} ${s.due ? `${s.due} reviews still due.` : 'No reviews left for now.'}`),
+              h('p', { class: 'muted' }, `${streakText(s.streak)} ${s.due_today ? `${s.due_today} reviews left today.` : s.due ? 'Your reviews for today are done.' : 'No reviews left for now.'}`),
             ),
           () => {},
         );
@@ -1600,14 +1602,27 @@
     renderCard();
   }
 
-  function reviewsScreen(v) {
+  function reviewsScreen(v, more) {
     loadInto(
       v,
-      () => api('GET', '/api/reviews'),
+      () => api('GET', more === true ? '/api/reviews?more=true' : '/api/reviews'),
       (data) => {
         // Items whose result is still waiting to be saved are not asked again.
         const unsaved = new Set([...jobs].map((job) => job.itemId));
         const items = data.items.filter((item) => !unsaved.has(item.id));
+        if (!items.length && data.total > unsaved.size) {
+          v.root.append(
+            h('h1', null, 'Done for today'),
+            h('p', null, 'The other reviews wait for the next days. Waiting costs you nothing.'),
+            h(
+              'div',
+              { class: 'row' },
+              h('a', { class: 'button', href: '#/' }, 'Home'),
+              h('button', { type: 'button', onclick: () => (v.root.replaceChildren(), reviewsScreen(v, true)) }, 'One more round'),
+            ),
+          );
+          return;
+        }
         if (!items.length) {
           v.root.append(h('h1', null, 'Reviews'), h('p', null, 'Nothing is due right now.'), h('p', null, h('a', { href: '#/' }, 'Home')));
           return;
@@ -2275,6 +2290,7 @@
           h('input', { id, type: 'number', inputmode: 'numeric', min, max, step: '1', required: true, value: String(value) });
         const batch = number('batch', settings.lesson_batch, '1', '50');
         const limit = number('limit', settings.daily_lesson_limit, '0', '1000');
+        const reviews = number('reviews', settings.daily_review_limit, '0', '1000');
         const size = number('size', settings.session_size, '0', '1000');
         const goal = number('goal', settings.daily_goal, '10', '5000');
         const sound = h('input', { type: 'checkbox', checked: autoplay.get(), onchange: () => autoplay.set(sound.checked) });
@@ -2285,6 +2301,7 @@
           null,
           h('div', { class: 'field' }, h('label', { for: 'batch' }, 'Lessons per batch (1 to 50)'), batch),
           h('div', { class: 'field' }, h('label', { for: 'limit' }, 'Daily lesson limit (0 means no limit)'), limit),
+          h('div', { class: 'field' }, h('label', { for: 'reviews' }, 'Reviews per day (0 means no limit)'), reviews),
           h('div', { class: 'field' }, h('label', { for: 'size' }, 'Reviews per round (0 means all that are due)'), size),
           h('div', { class: 'field' }, h('label', { for: 'goal' }, 'Daily goal in XP (a clean review is 10)'), goal),
           canSpeak ? h('label', { class: 'choice' }, sound, h('span', null, 'Say words aloud after reading answers (this device, saved at once)')) : null,
@@ -2299,11 +2316,13 @@
             const saved = await api('PUT', '/api/settings', {
               lesson_batch: Number(batch.value),
               daily_lesson_limit: Number(limit.value),
+              daily_review_limit: Number(reviews.value),
               session_size: Number(size.value),
               daily_goal: Number(goal.value),
             });
             batch.value = saved.lesson_batch;
             limit.value = saved.daily_lesson_limit;
+            reviews.value = saved.daily_review_limit;
             size.value = saved.session_size;
             goal.value = saved.daily_goal;
             status.textContent = 'Saved.';
