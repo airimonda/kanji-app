@@ -615,3 +615,136 @@ async fn a_backlog_is_spread_over_days() {
     let (_, r) = call(&app, "GET", "/api/reviews?more=true", Value::Null).await;
     assert_eq!(count(&r), 1);
 }
+
+/// Answers like the WaniKani API: `routes` by path, for requests with the
+/// right token.
+fn fake_wanikani(routes: impl Fn(&str, &str) -> Option<Value> + Send + 'static) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v2/", server.local_addr().unwrap());
+    let own = base.clone();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let head: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(|l| l.unwrap())
+                .take_while(|l| !l.is_empty())
+                .collect();
+            let signed = head
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case("authorization: bearer good-token"));
+            let path = head[0].split(' ').nth(1).unwrap();
+            let (status, body) = match (signed, routes(&own, path)) {
+                (false, _) => ("401 Unauthorized", json!({})),
+                (true, Some(v)) => ("200 OK", v),
+                (true, None) => ("404 Not Found", json!({})),
+            };
+            let body = body.to_string();
+            let len = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    });
+    base
+}
+
+async fn import_with(app: &Router, token: &str) -> Value {
+    let path = "/api/import-wanikani";
+    let (status, _) = call(app, "POST", path, json!({ "token": token })).await;
+    assert_eq!(status, StatusCode::OK);
+    for _ in 0..500 {
+        let (_, state) = call(app, "GET", path, Value::Null).await;
+        if state["running"] == false {
+            return state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the import never ended");
+}
+
+#[tokio::test]
+async fn progress_is_imported_from_the_account() {
+    let time = "2026-01-02T00:00:00.000000Z";
+    let base = fake_wanikani(move |base, path| {
+        let page = |data: Value, next: Option<String>| json!({"object": "collection", "pages": {"next_url": next}, "data": data});
+        let started = |id: i64, stage: i64| {
+            json!({"id": id + 1000, "object": "assignment", "data": {"subject_id": id, "srs_stage": stage,
+                "available_at": time, "unlocked_at": time, "started_at": time, "passed_at": null, "burned_at": null, "hidden": false}})
+        };
+        Some(match path {
+            "/v2/user" => json!({"object": "user", "data": {"level": 7, "username": "x"}}),
+            "/v2/assignments" => page(
+                json!([started(2, 5)]),
+                Some(format!("{base}assignments?page_after_id=1002")),
+            ),
+            "/v2/assignments?page_after_id=1002" => page(json!([started(3, 2)]), None),
+            "/v2/review_statistics" => page(
+                json!([{"data": {"subject_id": 3, "meaning_correct": 7, "meaning_incorrect": 1,
+                    "reading_correct": 6, "reading_incorrect": 2}}]),
+                None,
+            ),
+            "/v2/study_materials" => page(
+                json!([{"data": {"subject_id": 3, "meaning_note": "my note", "reading_note": null,
+                    "meaning_synonyms": ["dine"]}}]),
+                None,
+            ),
+            "/v2/level_progressions" => page(json!([{"data": {"level": 1}}]), None),
+            "/v2/subjects" => page(
+                json!([
+                    {"id": 2, "object": "kanji", "data": {"level": 1, "characters": "食",
+                        "meanings": [{"meaning": "THEIRS"}], "meaning_mnemonic": "THEIRS",
+                        "readings": [{"reading": "しょく", "type": "onyomi", "primary": true, "accepted_answer": true}]}},
+                    {"id": 3, "object": "vocabulary", "data": {"level": 2, "characters": "食べる",
+                        "meanings": [{"meaning": "THEIRS"}],
+                        "readings": [{"reading": "たべる", "primary": true, "accepted_answer": true}]}}
+                ]),
+                None,
+            ),
+            _ => return None,
+        })
+    });
+    let t = Temp::new("account");
+    let app = server::router(server::App::with_wanikani(t.db(), None, None, &base));
+
+    let refused = import_with(&app, "bad-token").await;
+    assert!(refused["error"].as_str().unwrap().contains("token"));
+    let odd = import_with(&app, "a\r\nb").await;
+    assert!(odd["error"].as_str().unwrap().contains("look like"));
+
+    let state = import_with(&app, " good-token ").await;
+    assert_eq!(
+        state["done"],
+        json!({"level": 7, "items": 2, "kept": 0, "due": 2}),
+        "{state}"
+    );
+    // Again: no duplicates.
+    assert_eq!(import_with(&app, "good-token").await["done"]["items"], 2);
+
+    let conn = db::open(&t.0.join("t.db")).unwrap();
+    let kanji = items::by_wk_id(&conn, 2).unwrap().unwrap();
+    assert_eq!((kanji.stage, kanji.meanings), (5, vec!["eat".to_string()]));
+    let word = items::by_wk_id(&conn, 3).unwrap().unwrap();
+    assert_eq!((word.stage, word.note.as_str()), (2, "my note"));
+    assert_eq!(word.meanings, ["to eat", "dine"]);
+    assert_eq!(word.readings, ["たべる"]);
+    let all: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM item WHERE source = 'wanikani'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(all, 2);
+    let saved: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE value LIKE '%good-token%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, 0);
+}

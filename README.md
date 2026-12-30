@@ -64,6 +64,8 @@ browser, and can be used from a phone on the same Wi-Fi.
    target/release/kanji import-wanikani wanikani-export-YYYYMMDD
    ```
 
+   Or skip the folder: paste the token in the app under Settings > Import from WaniKani.
+
    Importing again is safe: it makes no duplicates, and items you have already
    reviewed in this app keep their progress here.
 
@@ -115,6 +117,23 @@ kept, and for the same item the latest result counts. The Mac app keeps syncing 
 until you quit it. With a free Apple account, run `native/install.sh iphone` again within 7 days;
 your progress stays on the phone. Or run `native/renew.sh on` once: your Mac then renews it by
 itself when the iPhone is near (`off` stops that).
+
+## Android app
+
+The same screens in one APK, for Android 8 and later. It holds its own database and doesn't sync with
+the Mac. WaniKani progress comes in under Settings > Import from WaniKani, without a computer.
+Words are read by the phone's own Japanese voice.
+
+1. Import the dictionaries (see Setup).
+2. `brew install rustup openjdk@21` and `brew install --cask android-commandlinetools`, then
+   `rustup target add aarch64-linux-android armv7-linux-androideabi`.
+3. With `sdkmanager --sdk_root="$HOME/Library/Android/sdk"` install `platform-tools`,
+   `build-tools;36.0.0`, `platforms;android-36` and `ndk;28.2.13676358`.
+4. `native/Android/build.sh` writes `native/build/KanjiSky.apk`. Open it on the phone and allow
+   installing from that source, or run `native/Android/build.sh install` with the phone on USB.
+
+The first build makes a signing key in `~/Library/Application Support/kanji-app/android`. Keep a copy:
+only an APK signed with the same key installs over an older one, and uninstalling deletes your progress.
 
 ## Claude (optional)
 

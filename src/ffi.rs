@@ -69,7 +69,43 @@ unsafe fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
     std::slice::from_raw_parts(data, len)
 }
 
-fn open(path: &Path, seed: &Path) -> Result<Core> {
+impl Core {
+    /// Status, content type and body of the answer to one request.
+    pub(crate) fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> (u16, Option<String>, Vec<u8>) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body));
+        let Ok(request) = request else {
+            return (400, None, b"bad request".to_vec());
+        };
+        self.runtime.block_on(async {
+            let response = match self.router.clone().oneshot(request).await {
+                Ok(r) => r,
+                Err(never) => match never {},
+            };
+            let status = response.status().as_u16();
+            let mime = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(String::from);
+            match to_bytes(response.into_body(), usize::MAX).await {
+                Ok(b) => (status, mime, b.to_vec()),
+                Err(_) => (500, None, Vec::new()),
+            }
+        })
+    }
+}
+
+pub(crate) fn open(path: &Path, seed: &Path) -> Result<Core> {
     if !path.exists() && seed.is_file() {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -124,32 +160,8 @@ pub unsafe extern "C" fn kanji_request(
     body: *const u8,
     len: usize,
 ) -> Reply {
-    let core = &*core;
-    let request = Request::builder()
-        .method(text(method))
-        .uri(text(path))
-        .header(header::HOST, "localhost")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(bytes(body, len).to_vec()));
-    let Ok(request) = request else {
-        return reply(400, false, b"bad request".to_vec(), None);
-    };
-    core.runtime.block_on(async {
-        let response = match core.router.clone().oneshot(request).await {
-            Ok(r) => r,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let mime = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-        match to_bytes(response.into_body(), usize::MAX).await {
-            Ok(b) => reply(status, false, b.to_vec(), mime),
-            Err(_) => reply(500, false, Vec::new(), None),
-        }
-    })
+    let (status, mime, data) = (*core).request(text(method), text(path), bytes(body, len).to_vec());
+    reply(status, false, data, mime)
 }
 
 /// Sync, step by step. 0: write hello. 1: write our state. 2: answer the

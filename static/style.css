@@ -110,7 +110,7 @@ button:disabled { opacity: .5; cursor: default; }
 .primary:active:not(:disabled), .go:active { transform: translateY(3px); box-shadow: none; }
 .wide { width: 100%; min-height: 58px; margin: 16px 0 8px; font-size: 1.15rem; }
 .destructive { background: none; color: var(--bad); box-shadow: inset 0 0 0 2px currentColor; }
-input[type="text"], input[type="search"], input[type="number"], textarea, select { width: 100%; min-height: 48px; padding: 10px 14px; background: var(--surface); border: 2px solid var(--line); }
+input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea, select { width: 100%; min-height: 48px; padding: 10px 14px; background: var(--surface); border: 2px solid var(--line); }
 textarea { resize: vertical; }
 ::placeholder { color: var(--muted); opacity: 1; }
 .field { margin: 14px 0; }
