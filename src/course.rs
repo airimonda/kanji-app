@@ -602,7 +602,7 @@ impl Course {
 pub struct Known {
     pub id: i64,
     pub stage: i64,
-    /// Reached guru at least once.
+    /// Reached glow at least once.
     pub passed: bool,
 }
 
@@ -688,7 +688,7 @@ impl Progress {
     }
 }
 
-/// A level is passed when 90% of its kanji have reached guru.
+/// A level is passed when 90% of its kanji have reached glow.
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub level: usize,

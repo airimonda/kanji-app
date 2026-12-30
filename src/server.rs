@@ -392,8 +392,7 @@ async fn import_state(State(app): Shared) -> Api {
 async fn summary(State(app): Shared) -> Api {
     let conn = app.db();
     let now = db::now();
-    let mut stages =
-        json!({"lesson":0,"apprentice":0,"guru":0,"master":0,"enlightened":0,"burned":0});
+    let mut stages = json!({"lesson":0,"spark":0,"glow":0,"bright":0,"brilliant":0,"gold":0});
     let mut kinds = json!({"component":0,"kanji":0,"vocab":0});
     let mut st = conn.prepare(&format!(
         "SELECT stage, kind, count(*) FROM item WHERE {SHOWN} GROUP BY stage, kind"
@@ -570,7 +569,7 @@ struct Grade {
 async fn grade(State(app): Shared, Json(g): Json<Grade>) -> Api {
     let mut conn = app.db();
     let now = db::now();
-    // Only a kanji reaching guru can pass a level or open new words.
+    // Only a kanji reaching glow can pass a level or open new words.
     let course = app.course(&conn).ok();
     let kanji = items::get(&conn, g.id)?.filter(|i| i.kind == "kanji");
     let level = course
@@ -712,7 +711,7 @@ async fn level_detail(State(app): Shared, Path(level): Path<usize>) -> Api {
             "id": known.map(|k| k.id), "stage": known.map(|k| k.stage),
         }));
     }
-    // How much of the whole JLPT group is at guru.
+    // How much of the whole JLPT group is at glow or higher.
     let group = course.group(index);
     let names = |words: bool| -> Vec<&str> {
         let levels = group.iter().map(|i| &course.levels[*i]);

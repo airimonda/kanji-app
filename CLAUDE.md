@@ -37,10 +37,10 @@ Levels, XP and badges were added after the milestones. The owner plans to open-s
 this: never use WaniKani's level lists, colours or names for kinds of items.
 
 UI design: a level is a constellation, a kanji is a star that gets brighter with its stage,
-and a line is lit when both its kanji are at guru. JLPT levels are skies (a rough match, say so).
+and a line is lit when both its kanji are at glow. JLPT levels are skies (a rough match, say so).
 Every level has a meaning theme (`THEMES` in `src/course.rs`), sorted by hand.
 Kanji on the sky stay hidden until tapped, so it never gets crowded. Dark only; rose = next step,
-gold = burned; no emoji. Check phone width. Figures: names in `src/course.rs`, drawings in
+gold = learned for good; no emoji. Check phone width. Figures: names in `src/course.rs`, drawings in
 `static/stars.js`, checked by `tests/stars.test.mjs`.
 
 Imported words and kanji without a dictionary meaning are left out of study (`SHOWN` in
@@ -113,8 +113,8 @@ Don't commit these files. Add them to `.gitignore`.
 
 ## SRS rules (already in `src/srs.rs`)
 
-- Stages 0-9, same numbers as WaniKani so imports line up: 0 lesson, 1-4 apprentice,
-  5-6 guru, 7 master, 8 enlightened, 9 burned.
+- Stages 0-9, same numbers as WaniKani so imports line up: 0 lesson, 1-4 spark,
+  5-6 glow, 7 bright, 8 brilliant, 9 gold.
 - Intervals after reaching a stage: 1: 4h, 2: 8h, 3: 1d, 4: 2d, 5: 1w, 6: 2w, 7: 30d, 8: 120d.
   Round the next review down to the hour.
 - Grading: no wrong answers moves up one stage. Otherwise drop `ceil(wrong/2)` stages,

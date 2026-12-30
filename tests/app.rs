@@ -462,13 +462,7 @@ async fn add_learn_edit_delete() {
     )
     .await;
     assert_eq!(i["meanings"], json!(["person", "human"]));
-    let (_, i) = call(
-        &app,
-        "GET",
-        "/api/items?q=human&stage=apprentice",
-        Value::Null,
-    )
-    .await;
+    let (_, i) = call(&app, "GET", "/api/items?q=human&stage=spark", Value::Null).await;
     assert_eq!(i["total"], 1);
     assert_eq!(
         call(&app, "DELETE", &path, Value::Null).await.0,

@@ -1,6 +1,6 @@
 /* Kanji sky: every level is a constellation and every kanji is a star that gets
    brighter with its stage. Night blue carries the page, rose marks the next
-   step, and gold means burned. */
+   step, and gold means learned for good. */
 :root {
   color-scheme: dark;
   --night: #1c1a47;
@@ -31,10 +31,10 @@
 
 /* Stages */
 [data-stage] { --stage: #8f88c8; }
-[data-stage="apprentice"] { --stage: #a79fe0; }
-[data-stage="guru"] { --stage: #ffb7c9; }
-[data-stage="master"], [data-stage="enlightened"] { --stage: #fff3d2; }
-[data-stage="burned"] { --stage: #ffd566; }
+[data-stage="spark"] { --stage: #a79fe0; }
+[data-stage="glow"] { --stage: #ffb7c9; }
+[data-stage="bright"], [data-stage="brilliant"] { --stage: #fff3d2; }
+[data-stage="gold"] { --stage: #ffd566; }
 .mark .body, .mark.dot { fill: var(--stage); }
 .mark .halo { fill: var(--stage); opacity: .2; }
 .mark .ring { fill: var(--night); stroke: var(--stage); stroke-width: .6; }
