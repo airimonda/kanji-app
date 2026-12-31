@@ -68,7 +68,6 @@ story: ONE sentence, at most 24 words (for a component: at most 16).
 - Nothing that isn't needed: no extra characters, names, places, numbers or side jokes. If a detail can go, drop it.
 - It must contain the exact words of the meaning, and of sound if there is one (sound words may be split up). For a component: the exact meaning.
 - Test it: with the story in mind, does the sound alone give you the meaning? If the meaning could be swapped for another word, write a different one.
-- No cigarettes, tobacco or smoking, unless the card itself means that.
 - Kind humour only: no pun on a nationality, ethnic group, religion or body, nothing crude or cruel. Be original: do not repeat or imitate WaniKani, Heisig or any other course, and don't use their names for parts.
 
 ja: a natural everyday sentence of 6 to 20 words that uses the card. Prefer easy words around it. The sentences of one card, and the ones listed in "already", must show different situations and grammar. For a kanji, use a different common word containing it each time, with its different readings if they are common.
@@ -100,7 +99,6 @@ You get a JSON list of cards. Reply with JSON only: a list with one object per c
 
 pick: the number of the best story. The learner likes these stories and wants one of them whenever one is usable, even if you could write a better one. Best is a story in which the parts, or what the shape looks like, lead to a meaning on the card.
 - Other plain words for a part are fine (person: man, samurai; water: drop, river), and so are puns on the shape, dry humour, small mistakes and loose English.
-- Skip a story that mentions cigarettes, tobacco, drugs or smoking; don't write one either.
 - Skip a story that is crude, sexual, cruel, or about race, religion, nationality or anyone's body.
 - Skip a story that needs something the learner can't know: a character standing for a part (Mr. T or Spiderman for person or thread), another story or kanji, a book, web page or method. Remarks about learning are not stories.
 - Skip a story that says nothing about the parts or the shape, or that never gets to a meaning on the card.
@@ -715,12 +713,7 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             b.characters
         );
     }
-    let text = mnemonic(b, d);
-    ensure!(
-        !koohii::about_smoking(&text) || koohii::about_smoking(&b.about["meanings"].to_string()),
-        "it is about smoking"
-    );
-    check_words(&text)
+    check_words(&mnemonic(b, d))
 }
 
 /// Sound puns go wrong with some words, whatever the prompt says.
@@ -1040,7 +1033,6 @@ pub fn pick(llm: &Llm, list: &[Choice]) -> Result<Vec<Result<koohii::Story>>> {
         ensure!((5..=30).contains(&words), "story has {words} words");
         ensure!(p.story.contains("**"), "no meaning in: {}", p.story);
         check_words(&p.story)?;
-        ensure!(!koohii::about_smoking(&p.story), "it is about smoking");
         Ok(koohii::Story {
             kanji: c.kanji.clone(),
             author: String::new(),
@@ -1054,7 +1046,6 @@ pub fn pick(llm: &Llm, list: &[Choice]) -> Result<Vec<Result<koohii::Story>>> {
 
 /// Choose the main story of every kanji that has none yet.
 pub fn pick_all(conn: &Connection, llm: &Llm, limit: i64, jobs: usize) -> Result<(usize, usize)> {
-    koohii::prune(conn)?;
     let (mut done, mut total) = (0, 0);
     for turn in 0..3 {
         let mut todo = Vec::new();
