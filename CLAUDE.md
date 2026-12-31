@@ -157,6 +157,8 @@ Don't commit these files. Add them to `.gitignore`.
   divided (大人), it gets the pieces and a sound hook. Words in kana have only the sound.
 - "Write a new mnemonic" on a kanji also takes another main story.
 - `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
+  `--kind compound` does only words built from their kanji. Their stories hold nothing striking except the
+  pieces and the meaning: the owner was confused by scissors in a story for 言い方 (`focus` in `JUDGE`).
 - Three example sentences per kanji and word (`SENTENCES`); components only get a mnemonic.
 - `kanji write` fills in missing text in batches; a lesson asks for its own if it is missing.
 - Every draft is checked by code before it is saved: the item is in the sentence, read the right

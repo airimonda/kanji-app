@@ -42,7 +42,8 @@ meaning: the main English meaning, 1 to 3 words, exactly as it appears in the st
 parts (kanji): "pieces" lists the shapes in it, each with its fixed names. Pick two to four of them that you can really see side by side, on top of or inside each other, and that together make up the whole kanji. Prefer big pieces with a clear meaning (時: 日 sun + 寺 temple, not 日 + 土 + 寸). Give them in writing order: "en" is one of the listed names, exactly, "kana" is the shape. If "pieces" is empty, or no honest choice exists, parts is [].
 
 There are two kinds of hook for a word.
-1. parts: for every word of two or more kanji, because the learner remembers best when the kanji themselves turn into the meaning. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. If the kanji explain the word only loosely, find the scene in which they do. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "Your hands are covered in dough, because this lopsided cake is homemade."
+1. parts: for every word of two or more kanji, because the learner remembers best when the kanji themselves turn into the meaning. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. If the kanji explain the word only loosely, find the scene in which they do. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "You made this bowl with your own hands, so it is proudly homemade."
+   For these stories, clear beats funny. At most 18 words. Use the words of every "en" and the meaning, and make them the only things worth remembering: the pieces must CAUSE or EXPLAIN the meaning. No other striking object, person, animal or punchline, because the learner then remembers that instead. Bad, 言い方 (say + way = wording): "The way you say 'nice haircut' sounds so wrong that your wording gets you chased with scissors." Haircut and scissors have nothing to do with it. Good: "The way you say sorry matters, so choose your wording with care."
    Only if the reading can't be divided over the kanji (大人 おとな, 今日 きょう): "kana" is the kanji itself, [{"en": "big", "kana": "大"}, {"en": "person", "kana": "人"}]; looks is ONE sentence of 6 to 20 words in which these pieces turn into the meaning, with the words of every "en" and the meaning in it; and sound, reading and story are the sound hook of 2.
 2. sound: for kanji cards and for words with one kanji or none. Then parts is [] for a word.
 
@@ -77,7 +78,7 @@ en: a natural English translation."#;
 /// Says which mnemonics are forced. Strict, because the writer isn't.
 const JUDGE: &str = r#"You check memory hooks for Japanese cards. The learner is an adult who speaks English and Tagalog.
 You get a JSON list of cards. Reply with JSON only: a list with one object per card, same "id":
-{"id": 1, "sound": 1-5, "link": 1-5, "build": 1-5, "why": "at most 15 words: the main weakness, or empty"}
+{"id": 1, "sound": 1-5, "link": 1-5, "build": 1-5, "focus": 1-5, "why": "at most 15 words: the main weakness, or empty"}
 A word of two or more kanji must start with its pieces; a sound text without them gets a "link" of at most 3. Say so in "why".
 
 There are two kinds of text. Most start with **sound words** (the reading they stand for) = **meaning**, then maybe a line on the shape, then a story. Others start with the pieces of a word: week (しゅう) + end (まつ) = **weekend**, then a story; for those, "sound" is 5, and "link" says whether the pieces honestly give the meaning and the story fits.
@@ -86,6 +87,7 @@ sound: how close the sound words, said aloud in English or Tagalog, are to that 
 "anchors" are fixed pictures for sounds. A text that uses a different word for one of these sounds gets at most 3, unless its own word is at least as close.
 link: does the story lead from the sound thing to the meaning by itself? 5: obvious and vivid, the meaning can't be swapped. 4: clear. 3: works, but arbitrary: another meaning would fit as well. 2: forced or confusing. 1: no link.
 build: only for a text that starts with its parts, such as person (亻) + tree (木) = **rest**, and a sentence on them; otherwise 5. Do these parts really make up this kanji, and does the sentence turn them into the meaning in a way that makes sense? 5: once read, the parts give you the meaning. 4: clear and logical. 3: the parts are named, but the meaning is just added. 2: forced. 1: wrong parts. "sound" and "link" are about the sound hook below it.
+focus: only for a word that starts with its pieces; otherwise 5. Is every striking thing in the story a piece or the meaning? 5: nothing else to remember. 4: a plain everyday setting that helps. 3: one extra object, person or joke that draws attention. 2: the extra thing is what you remember, such as scissors in a story for "wording". 1: the pieces are lost in it. Also at most 3 if a piece is missing from the story, or is used in a sense that doesn't help the meaning.
 Judge honestly and use the whole scale. Being funny doesn't make up for being forced."#;
 
 /// Chooses the main mnemonic of a kanji.
@@ -695,6 +697,10 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             d.parts.iter().all(|p| (1..=4).contains(&count(&p.en))),
             "a piece has no short meaning"
         );
+        ensure!(count(&d.story) <= 20, "story has {} words", count(&d.story));
+        for p in &d.parts {
+            ensure!(has(&d.story, &p.en), "no {} in: {}", p.en, d.story);
+        }
     } else if !component {
         ensure!((1..=5).contains(&count(&d.sound)), "sound is {:?}", d.sound);
         ensure!(has(&d.story, &d.sound), "{} isn't in: {}", d.sound, d.story);
@@ -1079,6 +1085,8 @@ struct Verdict {
     link: i64,
     #[serde(default = "best")]
     build: i64,
+    #[serde(default = "best")]
+    focus: i64,
     #[serde(default)]
     why: String,
 }
@@ -1089,7 +1097,7 @@ fn best() -> i64 {
 
 impl Verdict {
     fn score(&self) -> i64 {
-        self.sound.min(self.link).min(self.build)
+        self.sound.min(self.link).min(self.build).min(self.focus)
     }
 }
 
@@ -1140,6 +1148,7 @@ fn in_pieces<T: Sync, R: Send>(
 }
 
 /// Rate every mnemonic and write the forced ones again, up to three times.
+/// `kind` is kanji, vocab, compound (words built from their kanji) or %.
 /// The best version of each card stays. Returns (rated, weak, improved).
 pub fn improve(
     conn: &Connection,
@@ -1148,6 +1157,9 @@ pub fn improve(
     kind: &str,
     jobs: usize,
 ) -> Result<(usize, usize, usize)> {
+    let compound = kind == "compound";
+    let kind = if compound { "vocab" } else { kind };
+    let built = |text: &str| text.lines().next().unwrap_or("").contains(" + ");
     let ids = conn
         .prepare(&format!(
             "SELECT id FROM item WHERE kind <> 'component' AND kind LIKE ?2 AND characters <> ''
@@ -1160,7 +1172,8 @@ pub fn improve(
     for id in ids {
         if let Some(item) = items::get(conn, id)? {
             let b = brief(conn, &item, false)?;
-            if !b.have.mnemonic.is_empty() {
+            let text = &b.have.mnemonic;
+            if !text.is_empty() && (!compound || built(text)) {
                 cards.push(b);
             }
         }
@@ -1179,8 +1192,7 @@ pub fn improve(
         .collect();
     let mut verdicts = rate(&texts);
     for (b, v) in cards.iter().zip(&mut verdicts) {
-        let built = b.have.mnemonic.lines().next().unwrap_or("").contains(" + ");
-        if let (false, false, Some(v)) = (b.pieces.is_empty(), built, v) {
+        if let (false, false, Some(v)) = (b.pieces.is_empty(), built(&b.have.mnemonic), v) {
             v.build = 1;
             v.why = format!("It isn't built from the parts of the kanji. {}", v.why);
         }
@@ -1236,6 +1248,10 @@ pub fn improve(
             let (Some(v), Some(d)) = (v, &drafts[*i]) else {
                 continue;
             };
+            // A word built from its kanji never goes back to a sound joke.
+            if built(&weak[*i].0.have.mnemonic) && !built(&mnemonic(&asks[*i], d)) {
+                continue;
+            }
             if v.score() > weak[*i].1.score() {
                 save(conn, &asks[*i], d)?;
                 weak[*i].0.have.mnemonic = mnemonic(&asks[*i], d);

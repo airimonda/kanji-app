@@ -75,7 +75,7 @@ enum Cmd {
         /// Rate the mnemonics that exist and write the forced ones again
         #[arg(long)]
         improve: bool,
-        /// With --improve: only kanji or vocab
+        /// With --improve: only kanji, vocab, or compound (words built from their kanji)
         #[arg(long, default_value = "%")]
         kind: String,
         /// Batches written at the same time
