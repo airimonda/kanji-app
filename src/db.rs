@@ -119,6 +119,16 @@ pub fn open(path: &Path) -> Result<Connection> {
             looks TEXT NOT NULL,
             data  TEXT NOT NULL
         );
+        -- One idiom from JMdict for a kanji, or '' if it has no good one (src/idiom.rs).
+        CREATE TABLE IF NOT EXISTS idiom (
+            kanji TEXT PRIMARY KEY,
+            data  TEXT NOT NULL
+        );
+        -- Example sentences found easy enough for a JLPT level (`llm::level`).
+        CREATE TABLE IF NOT EXISTS leveled (
+            ja    TEXT PRIMARY KEY,
+            level INTEGER NOT NULL
+        );
         -- Speech made by Kokoro (src/voice.rs): AAC, by text in hiragana.
         CREATE TABLE IF NOT EXISTS clip (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,

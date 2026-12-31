@@ -3,7 +3,7 @@
 use crate::components;
 use crate::dict::{self, Entry};
 use crate::kana::{align_ruby, has_kanji, is_all_kana, is_kanji, norm_reading, RubyPart};
-use crate::{koohii, llm, scene, srs};
+use crate::{course, idiom, koohii, llm, scene, srs};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,9 @@ pub struct ItemView {
     pub koohii: Option<koohii::Story>,
     /// Its drawn scene, also in a word of one kanji.
     pub scene: Option<serde_json::Value>,
+    pub idiom: Option<idiom::IdiomView>,
+    /// The level its sentences are written for, such as N4.
+    pub jlpt: &'static str,
 }
 
 /// Furigana for a word, or an empty list if it needs none or doesn't align.
@@ -213,6 +216,8 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         kanji_mnemonic,
         koohii,
         scene,
+        idiom: idiom::view(conn, &item)?,
+        jlpt: course::JLPT[course::jlpt(&item.characters)],
         item,
     })
 }

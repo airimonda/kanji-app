@@ -5,7 +5,7 @@
 //! every `Reply` must go back to `kanji_free`.
 
 use crate::server::{self, App};
-use crate::{db, llm, scene, sync, voice};
+use crate::{db, idiom, llm, scene, sync, voice};
 use anyhow::{Context, Result};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
@@ -211,6 +211,7 @@ pub unsafe extern "C" fn kanji_write_missing(core: *const Core, limit: i64) -> u
         if let Some(llm) = llm::Llm::find() {
             // No scene is no reason to skip the speech.
             let _ = scene::draw(&conn, &llm, limit.max(0) as usize, 2, "", false);
+            let _ = idiom::fill(&conn, &llm, limit.max(0) as usize, 2);
         }
         voice::fill(&conn, 500, 1, |_| ())?;
         texts.transpose()

@@ -129,7 +129,8 @@ Don't commit these files. Add them to `.gitignore`.
   level that isn't passed first, with any left dark in earlier levels (`wanted`, `sort_lessons` in
   `src/course.rs`). Those reviews come even after the daily cap. Words of these levels follow, then the next level.
 - Lessons start with a picker (`lessonPicker`, `/api/lessons/waiting`): the next batch is picked already, other
-  constellations are folded, and the daily lesson limit holds.
+  constellations are folded, and "All" or "Kanji" picks a whole one. The daily lesson limit is only a goal
+  there: the owner wants to learn more on good days (2026-12-31). Picked lessons come in rounds of `lesson_batch`.
 - `daily_review_limit` (default 50) caps reviews per day; the rest wait, shakiest first.
 - Meaning check (generous): word forms, longer wordings, typos that aren't real words, every
   dictionary sense, and synonyms (glosses JMdict lists side by side) are all correct. A typo that
@@ -169,6 +170,11 @@ Don't commit these files. Add them to `.gitignore`.
 - `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
   `--kind compound` does only words built from their kanji. Their stories hold nothing striking except the
   pieces and the meaning: the owner was confused by scissors in a story for 言い方 (`focus` in `JUDGE`).
+- Example sentences keep to the JLPT level of their card (`course::jlpt`, by its hardest kanji): the prompt
+  gives the grammar, code refuses kanji more than one level harder (`check_level`), and `kanji write --level` has existing ones
+  rated and replaced. `leveled` remembers those found fine.
+- Some kanji have an idiom at their level (`src/idiom.rs`, `kanji idioms`), folded on the card. They come from
+  JMdict's id, yoji, proverb and exp entries, so none is invented; Claude picks common ones and writes the example.
 - Three example sentences per kanji and word (`SENTENCES`); components only get a mnemonic.
 - `kanji write` fills in missing text in batches; a lesson asks for its own if it is missing.
 - Every draft is checked by code before it is saved: the item is in the sentence, read the right

@@ -444,6 +444,24 @@ pub struct Course {
     by_kanji: HashMap<String, usize>,
 }
 
+pub const JLPT: [&str; 5] = ["N5", "N4", "N3", "N2", "N1"];
+
+/// JLPT level of a text by its hardest kanji, as an index of `JLPT`: a rough
+/// match, like the tiers. A kanji outside the course is N1. A word in kana
+/// counts as N4: the dictionaries don't say.
+pub fn jlpt(text: &str) -> usize {
+    let of = |c: char| {
+        let has = |themes: &&[(&str, &str)]| themes.iter().any(|(_, list)| list.contains(c));
+        let tier = THEMES.iter().position(|t| has(&&t[..]));
+        tier.map_or(4, |t| t.min(4))
+    };
+    text.chars()
+        .filter(|c| crate::kana::is_kanji(*c) && !matches!(c, '々' | '〆' | 'ヶ'))
+        .map(of)
+        .max()
+        .unwrap_or(1)
+}
+
 /// The tier and theme that teach a kanji. One without a theme (a newer
 /// dictionary may add some) goes to the last theme of its old JLPT class.
 fn place(kanji: &str, jlpt: Option<i64>) -> (usize, usize) {

@@ -4,7 +4,7 @@
 
 use crate::items::Item;
 use crate::kana::{is_all_kana, is_kanji, norm_reading, RubyPart};
-use crate::{anchors, components, dict, items};
+use crate::{anchors, components, course, dict, items};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -19,6 +19,14 @@ use std::time::Duration;
 
 /// Model and effort.
 const WRITER_MODEL: (&str, &str) = ("sonnet", "medium");
+
+/// Rates sentences: short questions, so little effort.
+const RATER_MODEL: (&str, &str) = ("sonnet", "low");
+
+const RATER: &str = r#"You check example sentences for learners of Japanese against a JLPT level. Reply with JSON only.
+You get a list of {id, level, card, ja}. The word or kanji in "card" is what is being learned: ignore how hard that word itself is.
+A sentence is too hard if any other word or any grammar in it is clearly above the level, or if it is much longer than suits it (N5: one short clause; N4: at most two easy clauses). Names of well-known places, and loanwords that are the same in English, are fine at every level. When in doubt it is fine.
+Answer with the ids of the sentences that are too hard: {"hard": [3, 8]}"#;
 
 const BLOCKED: [&str; 24] = [
     "jew", "jews", "jap", "japs", "chink", "nazi", "coon", "sexy", "tit", "tits", "whore",
@@ -70,7 +78,14 @@ story: ONE sentence, at most 16 words. With a sound: only the sound thing and th
 - Test it: with the story in mind, does the sound alone give you the meaning? If the meaning could be swapped for another word, write a different one.
 - Kind humour only: no pun on a nationality, ethnic group, religion or body, nothing crude or cruel. Be original: do not repeat or imitate WaniKani, Heisig or any other course, and don't use their names for parts.
 
-ja: a natural everyday sentence of 6 to 20 words that uses the card. Prefer easy words around it. The sentences of one card, and the ones listed in "already", must show different situations and grammar. For a kanji, use a different common word containing it each time, with its different readings if they are common.
+ja: a natural everyday sentence that uses the card, at the card's "level" (JLPT). The words around the card and the grammar are of that level or easier, never harder:
+- N5: 4 to 8 words, one clause; です/ます, て-form, たい, から; the first 800 words.
+- N4: 5 to 11 words; plain forms, たら, と思う, てしまう, ながら, passive; the first 1,500 words.
+- N3: 7 to 15 words; ように, はず, わけ, ために, ばかり; everyday life, work, news in simple words.
+- N2: 8 to 18 words; に対して, とは限らない, ものの; articles and opinions.
+- N1: up to 20 words; formal and written language is fine.
+Kanji more than one level harder are refused: choose another word, or write a common word in kana if people often do.
+ The sentences of one card, and the ones listed in "already", must show different situations and grammar. For a kanji, use a different common word containing it each time, with its different readings if they are common.
 - Mark the reading of every kanji like {毎日|まいにち}{魚|さかな}を{食|た}べる。 Each kanji must be inside such braces, with hiragana after the bar. Keep okurigana outside.
 - For vocab, use exactly the given written form and reading. Ordinary conjugation is fine.
 en: a natural English translation."#;
@@ -405,6 +420,9 @@ pub fn brief(conn: &Connection, item: &Item, fresh: bool) -> Result<Brief> {
         "kind": item.kind, "characters": item.characters,
         "meanings": item.meanings.iter().take(4).collect::<Vec<_>>(),
     });
+    if item.kind != "component" {
+        about["level"] = json!(course::JLPT[course::jlpt(&item.characters)]);
+    }
     let mut shapes = Vec::new();
     match item.kind.as_str() {
         "kanji" => {
@@ -772,6 +790,17 @@ fn check_parts(b: &Brief, d: &Draft) -> Result<()> {
     Ok(())
 }
 
+/// No kanji more than one level harder than the card, apart from its own.
+/// One is fine: 私 and 便利 are easy words with an N4 or N3 kanji.
+pub fn check_level(text: &str, level: usize, own: &str) -> Result<()> {
+    let hard =
+        |c: &char| is_kanji(*c) && !own.contains(*c) && course::jlpt(&c.to_string()) > level + 1;
+    if let Some(c) = text.chars().find(hard) {
+        bail!("{c} is too hard for {}: {text}", course::JLPT[level]);
+    }
+    Ok(())
+}
+
 /// A sentence must really contain the item, read the right way.
 fn check_sentence(b: &Brief, d: &Sentence) -> Result<()> {
     ensure!(!d.en.trim().is_empty(), "no translation");
@@ -781,6 +810,7 @@ fn check_sentence(b: &Brief, d: &Sentence) -> Result<()> {
     );
     let parts = parse_ruby(&d.ja)?;
     let text: String = parts.iter().map(|p| p.text.as_str()).collect();
+    check_level(&text, course::jlpt(&b.characters), &b.characters)?;
     if b.kind == "kanji" {
         ensure!(
             text.contains(&b.characters),
@@ -1012,7 +1042,7 @@ fn judge(llm: &Llm, cards: &[(&Brief, &str)]) -> Result<Vec<Option<Verdict>>> {
 }
 
 /// Work through `list` in pieces, `jobs` at a time, keeping the order.
-fn in_pieces<T: Sync, R: Send>(
+pub(crate) fn in_pieces<T: Sync, R: Send>(
     list: &[T],
     size: usize,
     jobs: usize,
@@ -1155,6 +1185,136 @@ pub fn improve(
         println!("{} left", weak.len());
     }
     Ok((rated, total, better.len()))
+}
+
+/// The ids of the sentences that are too hard: (level, card, sentence).
+fn too_hard(llm: &Llm, list: &[(usize, String, String)]) -> Result<HashSet<usize>> {
+    let ask: Vec<Value> = list
+        .iter()
+        .enumerate()
+        .map(|(id, (level, card, ja))| {
+            json!({ "id": id, "level": course::JLPT[*level], "card": card, "ja": ja })
+        })
+        .collect();
+    let reply = llm.ask(RATER_MODEL, RATER, &json!(ask), Duration::from_secs(300))?;
+    let hard = reply["hard"].as_array().context("no list")?;
+    Ok(hard
+        .iter()
+        .filter_map(|v| v.as_u64().map(|n| n as usize))
+        .collect())
+}
+
+/// Replace example sentences that are harder than the JLPT level of their
+/// card. Sentences found fine are remembered in `leveled`, so a second run is
+/// quick. Returns how many sentences were looked at, too hard, and replaced.
+pub fn level(
+    conn: &Connection,
+    llm: &Llm,
+    limit: i64,
+    jobs: usize,
+) -> Result<(usize, usize, usize)> {
+    let ids = conn
+        .prepare(&format!(
+            "SELECT id FROM item WHERE kind <> 'component' AND characters <> '' AND {}
+             ORDER BY stage = 9, stage, id LIMIT ?1",
+            items::SHOWN
+        ))?
+        .query_map([limit], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut cards = Vec::new();
+    for id in ids {
+        if let Some(item) = items::get(conn, id)? {
+            let b = brief(conn, &item, false)?;
+            // Without text it is the turn of `write_all`.
+            if !b.have.mnemonic.is_empty() && !b.have.sentences.is_empty() {
+                cards.push(b);
+            }
+        }
+    }
+    let fine = |level: usize, ja: &str| -> Result<bool> {
+        let query = "SELECT EXISTS (SELECT 1 FROM leveled WHERE ja = ?1 AND level >= ?2)";
+        Ok(conn.query_row(query, params![ja, level as i64], |r| r.get(0))?)
+    };
+    let (mut looked, mut bad, mut replaced) = (0, 0, 0);
+    for round in 0..3 {
+        // Kanji are checked here, words and grammar by Claude.
+        let mut hard: HashSet<String> = HashSet::new();
+        let mut unknown = Vec::new();
+        for b in &cards {
+            let level = course::jlpt(&b.characters);
+            for s in &b.have.sentences {
+                if check_sentence(b, s).is_err() {
+                    hard.insert(s.ja.clone());
+                } else if !fine(level, &s.ja)? {
+                    unknown.push((level, b.characters.clone(), s.ja.clone()));
+                }
+            }
+        }
+        looked += unknown.len();
+        let rated = in_pieces(&unknown, 50, jobs, |piece| match too_hard(llm, piece) {
+            Ok(ids) => (0..piece.len()).map(|i| Some(ids.contains(&i))).collect(),
+            Err(e) => {
+                println!("  not rated: {e:#}");
+                vec![None; piece.len()]
+            }
+        });
+        for ((level, _, ja), verdict) in unknown.iter().zip(rated) {
+            match verdict {
+                Some(true) => {
+                    hard.insert(ja.clone());
+                }
+                Some(false) => {
+                    let save = "INSERT OR REPLACE INTO leveled(ja, level) VALUES (?1, ?2)";
+                    conn.execute(save, params![ja, *level as i64])?;
+                }
+                None => {}
+            }
+        }
+        if round == 0 {
+            bad = hard.len();
+        }
+        println!("{} sentences are too hard", hard.len());
+        let mut asks: Vec<(usize, Brief)> = Vec::new();
+        for (i, b) in cards.iter().enumerate() {
+            let mut ask = b.clone();
+            ask.have.sentences.retain(|s| !hard.contains(&s.ja));
+            if ask.have.sentences.len() < b.have.sentences.len() {
+                let gone = b.have.sentences.iter().filter(|s| hard.contains(&s.ja));
+                ask.about["too_hard"] = json!(gone.map(|s| &s.ja).collect::<Vec<_>>());
+                asks.push((i, ask));
+            }
+        }
+        if asks.is_empty() {
+            break;
+        }
+        let drafts = in_pieces(&asks, 12, jobs, |piece| {
+            let briefs: Vec<Brief> = piece.iter().map(|(_, b)| b.clone()).collect();
+            match write(llm, &briefs) {
+                Ok(drafts) => drafts,
+                Err(e) => {
+                    println!("  batch failed: {e:#}");
+                    piece.iter().map(|_| Err(anyhow!("no answer"))).collect()
+                }
+            }
+        });
+        for ((i, ask), draft) in asks.iter().zip(drafts) {
+            match draft {
+                Ok(d) => {
+                    // Only the sentences: the mnemonic may be a newer one.
+                    save(conn, ask, &d)?;
+                    let new = ask.wanted();
+                    replaced += new;
+                    let card = &mut cards[*i];
+                    card.have.sentences = ask.have.sentences.clone();
+                    card.have
+                        .sentences
+                        .extend(d.sentences.iter().take(new).cloned());
+                }
+                Err(e) => println!("  again: {} ({e:#})", ask.characters),
+            }
+        }
+    }
+    Ok((looked, bad, replaced))
 }
 
 #[cfg(test)]
@@ -1375,7 +1535,9 @@ mod tests {
         assert!(
             check_sentence(&vocab("来る", "くる"), &sentence("バスが{来|らい}ません。")).is_err()
         );
-        assert!(check_sentence(&vocab("する", ""), &sentence("{掃除|そうじ}をします。")).is_ok());
+        assert!(check_sentence(&vocab("する", ""), &sentence("{料理|りょうり}をします。")).is_ok());
+        // Far too hard for an N4 card.
+        assert!(check_sentence(&vocab("する", ""), &sentence("{憂鬱|ゆううつ}にする。")).is_err());
         assert!(check_sentence(&vocab("テレビ", ""), &sentence("テレビを{見|み}る。")).is_ok());
         assert!(check_sentence(
             &vocab("〜歳", "さい"),

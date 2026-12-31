@@ -1,6 +1,6 @@
 //! Two devices, one talk at a time.
 
-use kanji_app::{db, items, koohii, scene, sync, voice};
+use kanji_app::{db, idiom, items, koohii, scene, sync, voice};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -250,5 +250,11 @@ fn stories_reach_the_phone_once_and_can_go_again() {
     scene::store(&mut p.mac, &rows, "1").unwrap();
     assert_eq!(ask(&mut p), Some(true));
     assert_eq!(scene::all(&p.phone).unwrap(), rows);
+    assert_eq!(ask(&mut p), Some(false));
+
+    let rows = [("休".into(), String::new())];
+    idiom::store(&mut p.mac, &rows, "1").unwrap();
+    assert_eq!(ask(&mut p), Some(true));
+    assert_eq!(idiom::all(&p.phone).unwrap(), rows);
     assert_eq!(ask(&mut p), Some(false));
 }

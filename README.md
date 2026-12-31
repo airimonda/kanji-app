@@ -88,6 +88,8 @@ gets the stories with the next sync. `kanji import-koohii --remove` takes them o
 | `kanji add-kanji 食飲 --components` | Add kanji and their components |
 | `kanji import-koohii FILE` | Show Kanji Koohii stories on kanji cards |
 | `kanji write` | Have Claude write missing mnemonics and example sentences |
+| `kanji write --level` | Replace example sentences that are harder than the JLPT level of their card |
+| `kanji idioms` | Have Claude pick a common idiom from the dictionary for kanji that have one |
 | `kanji draw` | Have Claude draw a 3-second scene for every kanji mnemonic that has none |
 | `kanji backup FILE` | Copy the database to a new file |
 

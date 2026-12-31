@@ -411,7 +411,7 @@
     if (!text) return [];
     return [
       ['Mnemonic', mnemonic(text.mnemonic)],
-      ['Examples', exampleList(text.sentences)],
+      [`Examples (${item.jlpt})`, exampleList(text.sentences)],
     ];
   }
 
@@ -428,6 +428,21 @@
     const parts = lines[0].split(' = **')[0].split(' + ').map((x) => x.match(/^(.+) \((.+)\)$/));
     if (parts.includes(null)) return null;
     return { sound, reading, meaning, parts: parts.map((x) => ({ name: x[1], shape: x[2] })), looks: lines.slice(1, at).join(' '), story: after.join(' ') };
+  }
+
+  // An everyday idiom with this kanji, for the kanji that have one.
+  function idiomFold(item) {
+    const i = item.idiom;
+    if (!i) return null;
+    return h(
+      'details',
+      { class: 'more' },
+      h('summary', null, `Idiom (${i.jlpt}): `, h('span', { lang: 'ja' }, i.ruby.map((p) => p.text).join(''))),
+      h('p', { class: 'idiom' }, h('span', { lang: 'ja' }, rubyNodes(i.ruby)), ' ', canSpeak ? keepFocus(h('button', { type: 'button', class: 'listen', onclick: () => speak(i.reading) }, 'Listen')) : null),
+      h('p', null, h('strong', null, i.meaning)),
+      h('p', { class: 'muted small' }, `Word for word: ${i.literal}`),
+      exampleList([{ ja: i.ja, en: i.en }]),
+    );
   }
 
   // One story by a Kanji Koohii member, with its author (the licence asks for
@@ -513,8 +528,9 @@
       h(
         'div',
         { class: 'folds' },
+        idiomFold(item),
         fold('All readings', facts(readingRows(item))),
-        fold('Example sentences', exampleList(item.written.sentences)),
+        fold(`Example sentences (${item.jlpt})`, exampleList(item.written.sentences)),
         fold('Your words with it', partList(item.words)),
         // The parts above already say this.
         steps.parts.length ? null : fold('Components', partList(item.components)),
@@ -565,7 +581,7 @@
       h(
         'div',
         { class: 'folds' },
-        fold('Example sentences', exampleList(item.written.sentences)),
+        fold(`Example sentences (${item.jlpt})`, exampleList(item.written.sentences)),
         built ? fold('Kanji', partList(item.kanji)) : null,
       ),
       item.context ? facts([['Context', h('span', { lang: 'ja' }, item.context)]]) : null,
@@ -832,7 +848,7 @@
         const toLearn = stages.filter((x) => x === 0).length;
         const learning = stages.filter((x) => x > 0 && x < 5).length;
         const path = [toLearn ? `${toLearn} to learn` : null, learning ? `${learning} on the way` : null].filter(Boolean).join(', ');
-        const lessonSub = !s.lessons ? 'open a level for more' : left <= 0 ? 'daily limit reached' : toLearn ? `${toLearn} kanji for ${status.name} first` : `${s.lessons} waiting`;
+        const lessonSub = !s.lessons ? 'open a level for more' : left <= 0 ? 'daily goal reached, pick more' : toLearn ? `${toLearn} kanji for ${status.name} first` : `${s.lessons} waiting`;
         const group = level && level.group;
         const jlpt = level && level.tier;
         v.root.append(
@@ -1627,8 +1643,17 @@
         fillSaveLine(slot, finish);
         renderBanner();
       }
-      const labels = { review: 'Another round', lesson: 'Next lesson batch', practice: 'Back to progress' };
-      const again = h('button', { type: 'button', class: 'primary', onclick: () => route() }, labels[mode]);
+      const labels = { review: 'Another round', lesson: 'More lessons', practice: 'Back to progress' };
+      if (mode === 'lesson') {
+        const learned = new Set(items.map((x) => x.id));
+        lessonsPicked = lessonsPicked.filter((id) => !learned.has(id));
+        if (lessonsPicked.length) labels.lesson = `Next round, ${lessonsPicked.length} left`;
+      }
+      const onward = () => {
+        nextRound = mode === 'lesson' && lessonsPicked.length > 0;
+        route();
+      };
+      const again = h('button', { type: 'button', class: 'primary', onclick: onward }, labels[mode]);
       const xp = made.reduce((sum, job) => sum + ((job.result && job.result.xp) || 0), 0) + (mode === 'lesson' ? 5 * p.total : 0);
       const today = h('div', { class: 'after' });
       const perfect = p.finished > 0 && p.clean === p.finished;
@@ -1760,31 +1785,51 @@
 
   // ------------------------------------------------------------------- lessons
 
+  // Lessons picked but not learned yet; they come in rounds of a few.
+  let lessonsPicked = [];
+  let nextRound = false; // set by the button after a round
+
+  // Learn the next few of the picked ones.
+  function lessonRound(v, size) {
+    const ids = lessonsPicked.slice(0, size);
+    loadInto(
+      v,
+      () => api('GET', `/api/lessons?ids=${ids.join(',')}`),
+      ({ items }) => {
+        if (items.length) {
+          studyBatch(v, items);
+          return;
+        }
+        lessonsPicked = lessonsPicked.slice(size); // learned on another device meanwhile
+        lessonsScreen(v);
+      },
+    );
+  }
+
   function lessonsScreen(v) {
+    const going = nextRound;
+    nextRound = false;
     loadInto(
       v,
       () => api('GET', '/api/lessons/waiting'),
       (data) => {
-        if (!data.next.length) {
-          v.root.append(h('h1', null, 'Lessons'));
-          if (data.waiting > 0) {
-            v.root.append(
-              h('p', null, `You've reached today's lesson limit. ${data.waiting} still waiting.`),
-              h('p', null, h('a', { href: '#/settings' }, 'Change the limit in settings')),
-            );
-          } else {
-            v.root.append(h('p', null, 'No lessons waiting.'), h('p', null, h('a', { href: '#/add' }, 'Add a word')));
-          }
+        if (!data.waiting) {
+          v.root.append(h('h1', null, 'Lessons'), h('p', null, 'No lessons waiting.'), h('p', null, h('a', { href: '#/add' }, 'Add a word')));
           return;
         }
-        lessonPicker(v, data);
+        const waiting = new Set(data.groups.flatMap((g) => g.items.map((x) => x.id)));
+        lessonsPicked = lessonsPicked.filter((id) => waiting.has(id));
+        if (going && lessonsPicked.length) lessonRound(v, data.batch_size);
+        else lessonPicker(v, data);
       },
     );
   }
 
   // What to learn now. The next batch is picked already, so Start is enough.
   function lessonPicker(v, data) {
-    const picked = new Set(data.next);
+    const picked = new Set(lessonsPicked.length ? lessonsPicked : data.next);
+    const order = data.groups.flatMap((g) => g.items.map((x) => x.id));
+    const alls = []; // [button, ids] to pick a whole constellation
     const tiles = new Map(); // id -> button
     const status = h('p', { class: 'muted small', role: 'status' });
     const start = h('button', { type: 'button', class: 'primary' });
@@ -1796,14 +1841,31 @@
       start.textContent = n ? `Start ${n} ${n === 1 ? 'lesson' : 'lessons'}` : 'Pick something to learn';
       start.disabled = !n;
       clear.disabled = !n;
-      status.textContent = message || `${n} picked. You can start ${data.left_today} today.`;
+      for (const [button, ids] of alls) button.setAttribute('aria-pressed', String(ids.every((id) => picked.has(id))));
+      const rounds = n > data.batch_size ? ` You learn them ${data.batch_size} at a time.` : '';
+      const over = n - data.left_today;
+      status.textContent = message || `${n} picked.${rounds}${over > 0 ? ` ${over} more than your daily goal; their reviews start in 4 hours.` : ''}`;
     }
 
     function toggle(id) {
-      if (picked.delete(id)) return update();
-      if (picked.size >= data.left_today) return update(`${data.left_today} is all for today. Unpick one first, or raise the limit in settings.`);
-      picked.add(id);
+      if (!picked.delete(id)) picked.add(id);
       update();
+    }
+
+    // Picks all of them, or none if all are picked already.
+    function pickAll(label, name, items) {
+      const ids = items.map((x) => x.id);
+      const button = h('button', { type: 'button', class: 'pick-all', 'aria-label': `Pick ${name}` }, label);
+      button.addEventListener('click', () => {
+        const drop = ids.every((id) => picked.has(id));
+        for (const id of ids) {
+          if (drop) picked.delete(id);
+          else picked.add(id);
+        }
+        update();
+      });
+      alls.push([button, ids]);
+      return button;
     }
 
     function tile(x) {
@@ -1822,30 +1884,25 @@
       const words = g.items.filter((x) => x.kind === 'vocab');
       const signs = g.items.filter((x) => x.kind !== 'vocab');
       const count = [signs.length ? `${signs.length} kanji` : null, words.length ? `${words.length} ${words.length === 1 ? 'word' : 'words'}` : null].filter(Boolean).join(', ');
-      return h(
+      const name = g.name || 'the others';
+      const list = h(
         'details',
         { class: 'more', open: i === 0 || g.items.some((x) => picked.has(x.id)) },
         h('summary', null, h('b', null, g.name || 'Other'), ' ', g.name_ja ? h('span', { lang: 'ja' }, g.name_ja) : null, h('span', { class: 'muted small' }, ` ${count}${g.current ? ', your current one' : ''}`)),
         signs.length ? h('ul', { class: 'tiles' }, signs.map(tile)) : null,
         words.length ? h('ul', { class: 'tiles words' }, words.map(tile)) : null,
       );
+      const both = signs.length && words.length;
+      return h('div', { class: 'pick-group' }, h('div', { class: 'pick-alls' }, both ? pickAll('Kanji', `the kanji of ${name}`, signs) : null, pickAll('All', `all of ${name}`, g.items)), list);
     }
 
     clear.addEventListener('click', () => {
       picked.clear();
       update();
     });
-    start.addEventListener('click', async () => {
-      start.disabled = true;
-      status.textContent = 'Loading…';
-      try {
-        const { items } = await api('GET', `/api/lessons?ids=${[...picked].join(',')}`);
-        if (!v.alive) return;
-        if (items.length) studyBatch(v, items);
-        else lessonsScreen(v); // learned on another device meanwhile
-      } catch (error) {
-        update(error.message);
-      }
+    start.addEventListener('click', () => {
+      lessonsPicked = order.filter((id) => picked.has(id));
+      lessonRound(v, data.batch_size);
     });
     v.root.replaceChildren(h('h1', null, 'Pick your lessons'), h('div', { class: 'picker-bar' }, h('div', { class: 'row' }, start, clear), status), h('div', { class: 'picker' }, data.groups.map(group)));
     update();
@@ -2564,7 +2621,7 @@
           'form',
           null,
           h('div', { class: 'field' }, h('label', { for: 'batch' }, 'Lessons per batch (1 to 50)'), batch),
-          h('div', { class: 'field' }, h('label', { for: 'limit' }, 'Daily lesson limit (0 means no limit)'), limit),
+          h('div', { class: 'field' }, h('label', { for: 'limit' }, 'Daily lesson goal (0 means none)'), limit),
           h('div', { class: 'field' }, h('label', { for: 'reviews' }, 'Reviews per day (0 means no limit)'), reviews),
           h('div', { class: 'field' }, h('label', { for: 'size' }, 'Reviews per round (0 means all that are due)'), size),
           h('div', { class: 'field' }, h('label', { for: 'goal' }, 'Daily goal in XP (a clean review is 10)'), goal),

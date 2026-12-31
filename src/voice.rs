@@ -3,7 +3,7 @@
 //! without a clip is read by the device's own voice.
 
 use crate::kana::{align_ruby, norm_reading};
-use crate::{dict, items, llm};
+use crate::{dict, idiom, items, llm};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -80,6 +80,27 @@ pub fn missing(conn: &Connection, limit: usize) -> Result<Vec<Job>> {
                     parts: parts.collect(),
                 });
             }
+        }
+        if let Some(i) = idiom::of(conn, &item)? {
+            let parts = align_ruby(&i.form, &i.reading).map_or_else(
+                || vec![(i.form.clone(), Some(i.reading.clone()))],
+                |parts| parts.into_iter().map(|p| (p.text, p.ruby)).collect(),
+            );
+            words.push(Job {
+                say: key(&i.reading),
+                how: "word",
+                parts,
+            });
+            let example = llm::parse_ruby(&i.ja)?;
+            let kana: String = example
+                .iter()
+                .map(|p| p.ruby.as_deref().unwrap_or(&p.text))
+                .collect();
+            sentences.push(Job {
+                say: key(&kana),
+                how: "sentence",
+                parts: example.into_iter().map(|p| (p.text, p.ruby)).collect(),
+            });
         }
         for s in llm::text(conn, &item)?
             .map(|t| t.sentences)

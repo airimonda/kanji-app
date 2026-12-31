@@ -633,6 +633,11 @@ pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
             reply["scenes"] = json!(crate::scene::all(conn)?);
             reply["scene_version"] = json!(version);
         }
+        let version = crate::idiom::version(conn)?;
+        if m.get("idioms").is_some_and(|v| *v != version) {
+            reply["idioms"] = json!(crate::idiom::all(conn)?);
+            reply["idiom_version"] = json!(version);
+        }
         return Ok((reply.to_string(), false));
     }
     let Some(theirs) = m.remove("state") else {
@@ -662,7 +667,7 @@ pub fn clips(conn: &Connection) -> Result<String> {
     let stories = crate::koohii::version(conn)?;
     Ok(
         json!({ "v": VERSION, "device": device(conn)?, "clips_after": from, "koohii": stories,
-                "scenes": crate::scene::version(conn)? })
+                "scenes": crate::scene::version(conn)?, "idioms": crate::idiom::version(conn)? })
         .to_string(),
     )
 }
@@ -687,9 +692,14 @@ pub fn finish(conn: &mut Connection, reply: &str) -> Result<Option<bool>> {
             let version = m["scene_version"].as_str().context("no scene version")?;
             crate::scene::store(conn, &Vec::deserialize(scenes)?, version)?;
         }
+        let idioms = m.remove("idioms");
+        if let Some(idioms) = &idioms {
+            let version = m["idiom_version"].as_str().context("no idiom version")?;
+            crate::idiom::store(conn, &Vec::deserialize(idioms)?, version)?;
+        }
         return Ok(clips
             .is_empty()
-            .then_some(stories.is_some() || scenes.is_some()));
+            .then_some(stories.is_some() || scenes.is_some() || idioms.is_some()));
     }
     match m.remove("state") {
         Some(theirs) => {

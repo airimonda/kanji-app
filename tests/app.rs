@@ -428,7 +428,7 @@ async fn add_learn_edit_delete() {
         (l["items"].as_array().unwrap().len(), &l["waiting"]),
         (2, &json!(4))
     );
-    // Picked by hand: any of them, but not more than today's limit.
+    // Picked by hand: any of them, also past today's limit.
     let (_, w) = call(&app, "GET", "/api/lessons/waiting", Value::Null).await;
     assert_eq!(
         (w["next"].as_array().unwrap().len(), &w["left_today"]),
@@ -446,7 +446,7 @@ async fn add_learn_edit_delete() {
     assert_eq!(one["items"].as_array().unwrap().len(), 1);
     assert_eq!(one["items"][0]["id"].to_string(), all[3]);
     let (_, most) = call(&app, "GET", &get(all.join(",")), Value::Null).await;
-    assert_eq!(most["items"].as_array().unwrap().len(), 3);
+    assert_eq!(most["items"].as_array().unwrap().len(), 4);
     let ids: Vec<i64> = l["items"]
         .as_array()
         .unwrap()

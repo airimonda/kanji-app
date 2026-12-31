@@ -692,7 +692,8 @@ async fn waiting_lessons(State(app): Shared) -> Api {
         })
         .collect();
     Ok(Json(
-        json!({ "groups": groups, "next": next, "waiting": list.len(), "left_today": left }),
+        json!({ "groups": groups, "next": next, "waiting": list.len(), "left_today": left,
+                "batch_size": batch }),
     ))
 }
 
@@ -710,8 +711,9 @@ async fn lessons(State(app): Shared, Query(q): Query<LessonQuery>) -> Api {
     let size = if picked.is_empty() {
         batch.min(left)
     } else {
+        // The daily limit is a goal, not a lock: a pick by hand may go past it.
         list.retain(|i| picked.contains(&i.id));
-        left
+        picked.len() as i64
     };
     list.truncate(size.max(0) as usize);
     let list = views(&conn, list)?;

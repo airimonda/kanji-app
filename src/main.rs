@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use kanji_app::{components, db, dict, items, koohii, llm, scene, server, voice, wanikani};
+use kanji_app::{components, db, dict, idiom, items, koohii, llm, scene, server, voice, wanikani};
 use std::path::PathBuf;
 
 /// Personal kanji and vocabulary reviews.
@@ -75,6 +75,9 @@ enum Cmd {
         /// Rate the mnemonics that exist and write the forced ones again
         #[arg(long)]
         improve: bool,
+        /// Replace example sentences that are harder than the JLPT level of their card
+        #[arg(long)]
+        level: bool,
         /// With --improve: only kanji, vocab, compound (words built from their kanji) or sound (other words)
         #[arg(long, default_value = "%")]
         kind: String,
@@ -95,6 +98,15 @@ enum Cmd {
         again: bool,
         /// Batches drawn at the same time
         #[arg(long, default_value_t = 6)]
+        jobs: usize,
+    },
+    /// Have Claude pick a common idiom from the dictionary for kanji that have one
+    Idioms {
+        /// Stop after this many kanji
+        #[arg(long, default_value_t = 100_000)]
+        limit: usize,
+        /// Batches at the same time
+        #[arg(long, default_value_t = 4)]
         jobs: usize,
     },
     /// Make speech clips with Kokoro for everything that has none
@@ -209,6 +221,7 @@ fn main() -> Result<()> {
         Cmd::Write {
             limit,
             improve,
+            level,
             kind,
             jobs,
         } => {
@@ -216,6 +229,11 @@ fn main() -> Result<()> {
                 "the claude command isn't installed; see https://claude.com/claude-code",
             )?;
             components::fill_missing(&conn)?;
+            if level {
+                let (looked, hard, new) = llm::level(&conn, &llm, limit, jobs)?;
+                println!("{looked} rated, {hard} were too hard, {new} new sentences");
+                return Ok(());
+            }
             if improve {
                 let (rated, weak, better) = llm::improve(&conn, &llm, limit, &kind, jobs)?;
                 println!("{rated} rated, {weak} were forced, {better} are better now");
@@ -238,6 +256,13 @@ fn main() -> Result<()> {
             )?;
             let (done, total) = scene::draw(&conn, &llm, limit, jobs, &only, again)?;
             println!("drew {done} of {total}");
+        }
+        Cmd::Idioms { limit, jobs } => {
+            let llm = llm::Llm::find().context(
+                "the claude command isn't installed; see https://claude.com/claude-code",
+            )?;
+            let (done, looked) = idiom::fill(&conn, &llm, limit, jobs)?;
+            println!("{done} of {looked} kanji have an idiom");
         }
         Cmd::Backup { file } => {
             if file.exists() {

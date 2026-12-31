@@ -8,6 +8,7 @@ pub mod db;
 pub mod dict;
 pub mod ffi;
 pub mod game;
+pub mod idiom;
 pub mod items;
 pub mod kana;
 pub mod koohii;
