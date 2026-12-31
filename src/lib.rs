@@ -13,6 +13,7 @@ pub mod items;
 pub mod kana;
 pub mod koohii;
 pub mod llm;
+pub mod lore;
 pub mod meaning;
 pub mod scene;
 pub mod server;

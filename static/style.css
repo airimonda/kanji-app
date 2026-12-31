@@ -244,6 +244,8 @@ th, td { text-align: left; padding: 3px 16px 3px 0; font-variant-numeric: tabula
 .pick-all[aria-pressed="true"] { background: var(--rose); color: var(--dark-ink); }
 .pick-group summary { padding-right: 130px; }
 .idiom { font-size: 1.4rem; }
+.lore { padding: 8px 12px; border-left: 3px solid var(--gold); }
+.study .lore { margin: 8px 0; }
 .picker .tiles + .tiles { margin-top: 8px; }
 .tile .small { line-height: 1.25; font-size: .8125rem; }
 .tile[data-stage="none"] { background: none; box-shadow: inset 0 0 0 2px var(--line); }

@@ -441,6 +441,7 @@
       h('p', { class: 'idiom' }, h('span', { lang: 'ja' }, rubyNodes(i.ruby)), ' ', canSpeak ? keepFocus(h('button', { type: 'button', class: 'listen', onclick: () => speak(i.reading) }, 'Listen')) : null),
       h('p', null, h('strong', null, i.meaning)),
       h('p', { class: 'muted small' }, `Word for word: ${i.literal}`),
+      i.lore ? h('p', { class: 'lore' }, h('span', { class: 'muted small' }, i.history ? 'Lore: ' : 'Picture it: '), i.lore) : null,
       exampleList([{ ja: i.ja, en: i.en }]),
     );
   }

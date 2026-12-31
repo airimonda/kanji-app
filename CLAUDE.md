@@ -175,6 +175,8 @@ Don't commit these files. Add them to `.gitignore`.
   rated and replaced. `leveled` remembers those found fine.
 - Some kanji have an idiom at their level (`src/idiom.rs`, `kanji idioms`), folded on the card. They come from
   JMdict's id, yoji, proverb and exp entries, so none is invented; Claude picks common ones and writes the example.
+  Each has lore (owner's wish): "Lore" only for a documented origin, else "Picture it". `src/lore.rs` holds the
+  hand-checked ones, which go before Claude's.
 - Three example sentences per kanji and word (`SENTENCES`); components only get a mnemonic.
 - `kanji write` fills in missing text in batches; a lesson asks for its own if it is missing.
 - Every draft is checked by code before it is saved: the item is in the sentence, read the right

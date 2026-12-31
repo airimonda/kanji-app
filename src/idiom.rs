@@ -5,7 +5,7 @@
 use crate::items::Item;
 use crate::kana::{align_ruby, is_kanji, norm_reading, RubyPart};
 use crate::llm::{self, Llm};
-use crate::{course, db, dict, items};
+use crate::{course, db, dict, items, lore};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -23,12 +23,13 @@ const CHOICE: usize = 14;
 const SYSTEM: &str = r#"You choose idioms for a learner of Japanese. Reply with JSON only.
 You get cards {id, kanji, level, idioms: [{n, form, reading, means}]}. The idioms come from a dictionary.
 For each card pick the ONE idiom that Japanese people really use in daily life or the news, that is worth knowing at that JLPT level, and whose meaning is more than its words say (気が合う, 顔が広い, 一石二鳥). Pick nothing if none is common: n is null. A learner gains nothing from a rare, dated, vulgar or literary one, nor from a plain phrase or a compound that means just what it says. It may be at most one level harder than the card's level, so 手玉に取る (N1) is not for an N4 card: prefer an easier one, such as 気がつく or 顔が広い, or pick none. About half of the cards get none.
-Answer {"picks": [{"id": 0, "n": 3, "jlpt": "N4", "literal": "...", "meaning": "...", "ja": "...", "en": "..."}]}
+Answer {"picks": [{"id": 0, "n": 3, "jlpt": "N4", "literal": "...", "meaning": "...", "ja": "...", "en": "...", "lore": "...", "history": false}]}
 jlpt: the level at which a learner can be expected to understand this idiom, N5 to N1.
 literal: word for word in English, at most 8 words: "one's face is wide".
 meaning: plain English, at most 8 words: "to know a lot of people".
 ja: one natural sentence of 5 to 14 words that uses the idiom, so that its meaning is clear from the sentence. All other words and the grammar at the card's level or easier. Conjugation is fine. Mark the reading of every kanji like {毎日|まいにち}{魚|さかな}を{食|た}べる。 Okurigana stays outside the braces.
-en: a natural translation."#;
+en: a natural translation.
+lore: what makes it stick, at most 40 words in simple English, one or two sentences. If the origin is well documented (a Chinese classic, a sutra, a game such as shogi, a translated Western saying, an old custom), tell that story and set history true. If you are not certain, never invent or guess an origin: give a small vivid picture that leads from the words to the meaning, claim nothing about the past, and set history false."#;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Idiom {
@@ -40,6 +41,11 @@ pub struct Idiom {
     /// Marked like the sentences in `llm`.
     pub ja: String,
     pub en: String,
+    /// The story behind it, and whether that is its history or only a picture.
+    #[serde(default)]
+    pub lore: String,
+    #[serde(default)]
+    pub history: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -51,6 +57,8 @@ pub struct IdiomView {
     pub meaning: String,
     pub ja: Vec<RubyPart>,
     pub en: String,
+    pub lore: String,
+    pub history: bool,
 }
 
 /// Kanji and idiom as JSON; an empty text means Claude found none.
@@ -78,6 +86,10 @@ struct Pick {
     ja: String,
     #[serde(default)]
     en: String,
+    #[serde(default)]
+    lore: String,
+    #[serde(default)]
+    history: bool,
 }
 
 /// The idioms of the dictionary by each kanji in them.
@@ -140,7 +152,7 @@ fn check(card: &Card, pick: &Pick) -> Result<Option<Idiom>> {
         "no level: {}",
         pick.jlpt
     );
-    for text in [&pick.literal, &pick.meaning, &pick.en] {
+    for text in [&pick.literal, &pick.meaning, &pick.en, &pick.lore] {
         ensure!(!text.trim().is_empty(), "something is empty");
     }
     let parts = llm::parse_ruby(&pick.ja)?;
@@ -176,6 +188,8 @@ fn check(card: &Card, pick: &Pick) -> Result<Option<Idiom>> {
         meaning: pick.meaning.trim().to_string(),
         ja: pick.ja.trim().to_string(),
         en: pick.en.trim().to_string(),
+        lore: pick.lore.trim().to_string(),
+        history: pick.history,
     }))
 }
 
@@ -311,6 +325,10 @@ pub fn view(conn: &Connection, item: &Item) -> Result<Option<IdiomView>> {
             ruby: Some(i.reading.clone()),
         }]
     };
+    // Lore written by hand goes before Claude's.
+    let (history, lore) = lore::of(&i.form).map_or((i.history, i.lore), |(history, text)| {
+        (history, text.into())
+    });
     Ok(Some(IdiomView {
         ruby: align_ruby(&i.form, &i.reading).unwrap_or_else(whole),
         ja: llm::parse_ruby(&i.ja)?,
@@ -319,6 +337,8 @@ pub fn view(conn: &Connection, item: &Item) -> Result<Option<IdiomView>> {
         literal: i.literal,
         meaning: i.meaning,
         en: i.en,
+        lore,
+        history,
     }))
 }
 
@@ -368,6 +388,8 @@ mod tests {
             meaning: "to like".into(),
             ja: ja.into(),
             en: "I like it.".into(),
+            lore: "It walks into your spirit and stays.".into(),
+            history: false,
         };
         let good = "この{本|ほん}が{気|き}に{入|い}りました。";
         let idiom = check(&card, &pick(Some(0), good)).unwrap().unwrap();
