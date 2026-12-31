@@ -24,7 +24,7 @@ const SYSTEM: &str = r##"You draw tiny scenes that help a learner remember kanji
 Canvas: 200 wide, 120 high, y grows downwards, dark blue night background (#1c1a47). Flat friendly style: bold simple shapes, no outlines, no text, no letters, no kanji.
 Colours: gold #ffd566, rose #ffb7c9, cream #fff3d2, light blue #9fd8ff, green #7fd68f, dark green #3f9b4f, brown #b07a4c, violet #c9b8ff, skin #ffd9b8, orange #ff9d3c, red #ff8f7f, grey #a9b2d8, dark #1c1a47.
 
-You get cards {id, kanji, meaning, sentence, parts: [names]}. A drawing of every part exists already; the learner has just seen them side by side. Now they move into your scene:
+You get cards {id, kanji, meaning, sentence, parts: [names]}. The learner has just seen drawings of the parts side by side. Now these move into your scene. A part marked "(draw it)" has no drawing: give it size 0 in put and draw it yourself, large and complete, in back or front:
 put: one entry per part, in the same order: {"x","y","size","turn"}. x and y are its centre, size its width and height (about 40 to 70 for main things; 0 makes it vanish, only if it can't take part), turn in degrees (a person who leans: about 15).
 more: other ready drawings, if they help: {"art","x","y","size","turn"}, art from the list below. At most 3.
 back: what you draw behind them, as SVG; "" if nothing.
@@ -76,6 +76,8 @@ struct Card {
     meaning: String,
     looks: String,
     parts: Vec<String>,
+    /// The shape of each part, which finds its drawing.
+    shapes: Vec<String>,
 }
 
 fn regex(pattern: &str) -> Regex {
@@ -104,10 +106,14 @@ fn card(kanji: &str, mnemonic: &str) -> Option<Card> {
         Some(&lines[hook][at + 4..])
     })?;
     let meaning = meaning.trim_end_matches("**").to_string();
+    let shapes: Vec<String>;
     let (parts, looks) = if hook == 0 {
+        shapes = vec![kanji.to_string()];
         (vec![meaning.clone()], lines.get(1)?.to_string())
     } else {
         let names = lines[0].split(" = **").next()?.split(" + ");
+        let shape = |p: &str| Some(p.rsplit_once(" (")?.1.trim_end_matches(')').to_string());
+        shapes = names.clone().filter_map(shape).collect();
         let names = names.map(|p| p.rsplit_once(" (").map_or(p, |x| x.0).to_string());
         (names.collect(), lines[1..hook].join(" "))
     };
@@ -116,6 +122,7 @@ fn card(kanji: &str, mnemonic: &str) -> Option<Card> {
         meaning,
         looks,
         parts,
+        shapes,
     })
 }
 
@@ -165,7 +172,10 @@ fn check(card: &Card, scene: &Scene, known: &BTreeSet<String>) -> Result<()> {
     }
     let shapes = check_svg(&scene.back)? + check_svg(&scene.front)?;
     ensure!(shapes <= 30, "{shapes} shapes are too many");
-    let seen = scene.put.iter().filter(|p| p.size > 0.0).count();
+    let seen = scene.put.iter().zip(&card.shapes);
+    let seen = seen
+        .filter(|(p, shape)| p.size > 0.0 && known.contains(*shape))
+        .count();
     ensure!(shapes + seen + scene.more.len() > 0, "nothing to see");
     Ok(())
 }
@@ -262,13 +272,21 @@ struct Drawn {
     scene: Scene,
 }
 
-fn ask(llm: &Llm, system: &str, batch: &[Card]) -> Result<Vec<Drawn>> {
+fn ask(llm: &Llm, system: &str, batch: &[Card], known: &BTreeSet<String>) -> Result<Vec<Drawn>> {
     let cards: Vec<Value> = batch
         .iter()
         .enumerate()
         .map(|(id, c)| {
+            let parts = c.parts.iter().zip(&c.shapes).map(|(name, shape)| {
+                let mark = if known.contains(shape) {
+                    ""
+                } else {
+                    " (draw it)"
+                };
+                format!("{name}{mark}")
+            });
             json!({ "id": id, "kanji": c.kanji, "meaning": c.meaning,
-                    "sentence": c.looks, "parts": c.parts })
+                    "sentence": c.looks, "parts": parts.collect::<Vec<_>>() })
         })
         .collect();
     let answer = llm.ask(ARTIST, system, &json!(cards), Duration::from_secs(420))?;
@@ -301,11 +319,11 @@ pub fn draw(
         let (tx, rx) = mpsc::channel();
         std::thread::scope(|scope| -> Result<()> {
             for _ in 0..jobs.max(1) {
-                let (tx, queue, system) = (tx.clone(), &queue, &system);
+                let (tx, queue, system, known) = (tx.clone(), &queue, &system, &known);
                 scope.spawn(move || loop {
                     let batch = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
                     let Some(batch) = batch else { break };
-                    if tx.send((batch, ask(llm, system, batch))).is_err() {
+                    if tx.send((batch, ask(llm, system, batch, known))).is_err() {
                         break;
                     }
                 });
