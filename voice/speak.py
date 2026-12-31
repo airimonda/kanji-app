@@ -26,7 +26,7 @@ from kokoro.model import KModel
 from misaki.cutlet import Cutlet, Word
 
 REPO = "hexgrad/Kokoro-82M"
-VOICE = os.environ.get("KANJI_VOICE", "jf_tebukuro")
+VOICE = os.environ.get("KANJI_VOICE", "jf_alpha")
 RATE = 24000
 FRAME = 600  # samples per unit of predicted length
 

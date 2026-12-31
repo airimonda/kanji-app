@@ -179,6 +179,8 @@ Don't commit these files. Add them to `.gitignore`.
 
 - Kokoro (open model, Apache 2.0) runs on the Mac and makes clips ahead of time; table `clip`, by text
   in hiragana (`voice::key`, and the same in `speak` in app.js). Clips sync to the iPhone, never back.
+- The voice is `jf_alpha` (owner's choice, 2026-12-31; `VOICE` in `src/voice.rs`). A change of it makes every
+  clip again.
 - `voice/setup.sh` once, then `kanji voice`; the Mac app makes missing clips by itself. Without a clip
   the device's own voice reads.
 - Kokoro garbles single words, so they are spoken in a carrier sentence and cut out. Readings are

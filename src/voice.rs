@@ -14,6 +14,10 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
+/// The Kokoro voice. After a change `fill` makes every clip again; the old
+/// one plays until then.
+const VOICE: &str = "jf_alpha";
+
 const SCRIPT: &str = include_str!("../voice/speak.py");
 
 /// What a clip is stored under: the text in hiragana. app.js does the same.
@@ -32,11 +36,12 @@ pub struct Job {
     parts: Vec<(String, Option<String>)>,
 }
 
-/// Every text of the shown items that has no clip, the ones studied first.
+/// Every text of the shown items that has no clip in this voice, the ones
+/// studied first.
 pub fn missing(conn: &Connection, limit: usize) -> Result<Vec<Job>> {
     let mut seen: HashSet<String> = conn
-        .prepare("SELECT say FROM clip")?
-        .query_map([], |r| r.get(0))?
+        .prepare("SELECT say FROM clip WHERE voice = ?1")?
+        .query_map([VOICE], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let ids = conn
         .prepare(&format!(
@@ -137,6 +142,7 @@ pub fn fill(
         for n in 0..jobs.max(1) {
             let mut child = Command::new(&python)
                 .args(["-c", SCRIPT])
+                .env("KANJI_VOICE", VOICE)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -190,8 +196,8 @@ fn save(conn: &Connection, say: &str, audio: &str) -> Result<()> {
     // A new id every time, so a changed clip is sent to the iPhone again.
     conn.prepare_cached("DELETE FROM clip WHERE say = ?1")?
         .execute([say])?;
-    conn.prepare_cached("INSERT INTO clip(say, audio) VALUES (?1, unhex(?2))")?
-        .execute(params![say, audio])?;
+    conn.prepare_cached("INSERT INTO clip(say, audio, voice) VALUES (?1, unhex(?2), ?3)")?
+        .execute(params![say, audio, VOICE])?;
     Ok(())
 }
 

@@ -123,11 +123,20 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS clip (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,
             say   TEXT NOT NULL UNIQUE,
-            audio BLOB NOT NULL
+            audio BLOB NOT NULL,
+            voice TEXT NOT NULL DEFAULT ''
         );
         DROP TABLE IF EXISTS judged; -- a cache from an earlier version
         "#,
     )?;
+    let voices: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('clip') WHERE name = 'voice')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !voices {
+        conn.execute_batch("ALTER TABLE clip ADD COLUMN voice TEXT NOT NULL DEFAULT ''")?;
+    }
     // Claude's own stories, from a version that put them here.
     conn.execute("DELETE FROM koohii WHERE author = ''", [])?;
     crate::sync::prepare(&conn)?;
