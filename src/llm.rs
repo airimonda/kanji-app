@@ -4,8 +4,9 @@
 
 use crate::items::Item;
 use crate::kana::{is_all_kana, is_kanji, norm_reading, RubyPart};
-use crate::{anchors, components, dict, items};
+use crate::{anchors, components, dict, items, koohii};
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,11 +41,12 @@ meaning: the main English meaning, 1 to 3 words, exactly as it appears in the st
 
 parts (kanji): "pieces" lists the shapes in it, each with its fixed names. Pick two to four of them that you can really see side by side, on top of or inside each other, and that together make up the whole kanji. Prefer big pieces with a clear meaning (時: 日 sun + 寺 temple, not 日 + 土 + 寸). Give them in writing order: "en" is one of the listed names, exactly, "kana" is the shape. If "pieces" is empty, or no honest choice exists, parts is [].
 
-There are two kinds of hook for a word. Choose the one that needs no forcing.
-1. parts (vocab only): when the meanings of its kanji honestly lead to the meaning of the word, as in most words of two or more kanji. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "Your hands are covered in dough, because this lopsided cake is homemade."
-2. sound: for kanji cards, for words of one kanji, for words whose kanji don't explain them, or when one everyday word sounds nearly the same as the whole reading. Then parts is [].
+There are two kinds of hook for a word.
+1. parts: for every word of two or more kanji, because the learner remembers best when the kanji themselves turn into the meaning. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. If the kanji explain the word only loosely, find the scene in which they do. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "Your hands are covered in dough, because this lopsided cake is homemade."
+   Only if the reading can't be divided over the kanji (大人 おとな, 今日 きょう): "kana" is the kanji itself, [{"en": "big", "kana": "大"}, {"en": "person", "kana": "人"}]; looks is ONE sentence of 6 to 20 words in which these pieces turn into the meaning, with the words of every "en" and the meaning in it; and sound, reading and story are the sound hook of 2.
+2. sound: for kanji cards and for words with one kanji or none. Then parts is [] for a word.
 
-sound (kanji and vocab; empty for a component or with parts): 1 to 3 ordinary words that sound like the reading: English, or Tagalog that every Filipino knows (kanin, walis, bangus), or a mix.
+sound (kanji and vocab; empty for a component or a word divided into parts): 1 to 3 ordinary words that sound like the reading: English, or Tagalog that every Filipino knows (kanin, walis, bangus), or a mix.
 - Compare the sounds, not the spelling: the first syllable must have the same consonant and the same vowel as the reading. "cake" fits けい; "carrot" doesn't fit か.
 - Write only the word here. In the story, give the meaning of a Tagalog word in brackets the first time: "a bangus (milkfish)".
 - "anchors" lists the fixed picture for a sound, such as しゅう = shoe, or まん = mangga (mango) with the meaning of a Tagalog word in brackets. These are the same on every card, so use exactly those words for those sounds, joined in order when there are several (しゅう + まつ: shoe mats).
@@ -56,7 +58,7 @@ looks (kanji with parts): ONE sentence, 6 to 20 words, in which the parts come t
 "keep", if present, is the sound hook that stays: take its meaning, and leave sound, reading and story empty.
 
 looks (component, and kanji without parts): at most 14 words, saying how the shape shows the meaning, using only the one to three parts that are easiest to see. Plain and visual.
-looks (vocab): always empty.
+looks (vocab): empty, except for a reading that can't be divided.
 
 story: ONE sentence, at most 24 words (for a component: at most 16).
 - It must make sense as a tiny scene: a reader who knows nothing about the card sees why the sound thing leads to the meaning. No "somehow", no missing step.
@@ -76,15 +78,32 @@ en: a natural English translation."#;
 const JUDGE: &str = r#"You check memory hooks for Japanese cards. The learner is an adult who speaks English and Tagalog.
 You get a JSON list of cards. Reply with JSON only: a list with one object per card, same "id":
 {"id": 1, "sound": 1-5, "link": 1-5, "build": 1-5, "why": "at most 15 words: the main weakness, or empty"}
-For a word of two or more kanji whose meanings plainly give its meaning, a sound text gets a "link" of at most 3, unless one everyday word sounds nearly the same as the whole reading: the pieces would be the better hook. Say so in "why".
+A word of two or more kanji must start with its pieces; a sound text without them gets a "link" of at most 3. Say so in "why".
 
 There are two kinds of text. Most start with **sound words** (the reading they stand for) = **meaning**, then maybe a line on the shape, then a story. Others start with the pieces of a word: week (しゅう) + end (まつ) = **weekend**, then a story; for those, "sound" is 5, and "link" says whether the pieces honestly give the meaning and the story fits.
 
 sound: how close the sound words, said aloud in English or Tagalog, are to that reading. 5: nearly the same. 4: first syllable right, the rest close. 3: only roughly alike, or a wrong vowel at the start. 2: a stretch. 1: no.
 "anchors" are fixed pictures for sounds. A text that uses a different word for one of these sounds gets at most 3, unless its own word is at least as close.
 link: does the story lead from the sound thing to the meaning by itself? 5: obvious and vivid, the meaning can't be swapped. 4: clear. 3: works, but arbitrary: another meaning would fit as well. 2: forced or confusing. 1: no link.
-build: only for a kanji text that starts with its parts, such as person (亻) + tree (木) = **rest**, and a sentence on them; otherwise 5. Do these parts really make up this kanji, and does the sentence turn them into the meaning in a way that makes sense? 5: once read, the parts give you the meaning. 4: clear and logical. 3: the parts are named, but the meaning is just added. 2: forced. 1: wrong parts. "sound" and "link" are about the sound hook below it.
+build: only for a text that starts with its parts, such as person (亻) + tree (木) = **rest**, and a sentence on them; otherwise 5. Do these parts really make up this kanji, and does the sentence turn them into the meaning in a way that makes sense? 5: once read, the parts give you the meaning. 4: clear and logical. 3: the parts are named, but the meaning is just added. 2: forced. 1: wrong parts. "sound" and "link" are about the sound hook below it.
 Judge honestly and use the whole scale. Being funny doesn't make up for being forced."#;
+
+/// Chooses the main mnemonic of a kanji.
+const PICKER: &str = r#"You choose the main memory story for kanji cards. The learner is an adult who speaks English and Tagalog, and remembers a kanji when its parts come together in a small scene and turn into the meaning.
+You get a JSON list of cards. Reply with JSON only: a list with one object per card, same "id":
+{"id": 1, "pick": 2, "story": ""}
+
+"pieces" and "components" are the parts the learner knows, with their names. "stories" are numbered stories by other learners. "ours" is our own line. "rejected", if present, is one the learner didn't want: take a different idea.
+
+pick: the number of the best story. The learner likes these stories and wants one of them whenever one is usable, even if you could write a better one. Best is a story in which the parts, or what the shape looks like, lead to a meaning on the card.
+- Other plain words for a part are fine (person: man, samurai; water: drop, river), and so are puns on the shape, dry humour, small mistakes and loose English.
+- Skip a story that is crude, sexual, cruel, or about race, religion, nationality or anyone's body.
+- Skip a story that needs something the learner can't know: a character standing for a part (Mr. T or Spiderman for person or thread), another story or kanji, a book, web page or method. Remarks about learning are not stories.
+- Skip a story that says nothing about the parts or the shape, or that never gets to a meaning on the card.
+Only if every story is skipped, pick is 0.
+
+story: empty if pick is not 0. Otherwise write one yourself in the same spirit, one that makes sense at once: ONE sentence, 6 to 24 words, a concrete, slightly absurd scene in which the parts turn into the meaning. Use two to four parts that together make up the whole kanji, by exactly the names given; if there are no useful parts, describe what the whole shape looks like. Never mention single strokes, lines, dots, hooks, lids or katakana unless the kanji has nothing else. Put the main meaning in it, in **bold**. If "ours" already does this well, you may improve it only a little. Be original: do not copy any of the stories, WaniKani, Heisig or any other course.
+Example, 休 (person + tree = rest): "A person leans against a tree and finally gets some **rest**.""#;
 
 /// The `claude` command, if there is one.
 #[derive(Clone, Debug)]
@@ -421,7 +440,9 @@ pub fn brief(conn: &Connection, item: &Item, fresh: bool) -> Result<Brief> {
             Stored::default()
         } else {
             let mut have = stored(conn, item)?.unwrap_or_default();
-            if !have.mnemonic.contains(MARK) {
+            if !have.mnemonic.contains(MARK)
+                || unbuilt(&item.kind, &item.characters, &have.mnemonic)
+            {
                 have.mnemonic.clear();
             }
             have
@@ -429,14 +450,31 @@ pub fn brief(conn: &Connection, item: &Item, fresh: bool) -> Result<Brief> {
     })
 }
 
+/// A word of several kanji whose mnemonic doesn't start from them.
+fn unbuilt(kind: &str, characters: &str, mnemonic: &str) -> bool {
+    kind == "vocab"
+        && items::kanji_in(characters).len() > 1
+        && !mnemonic.lines().next().unwrap_or("").contains(" + ")
+}
+
 /// Items without text yet, the ones being studied first.
 pub fn missing(conn: &Connection, limit: i64) -> Result<Vec<Brief>> {
+    conn.create_scalar_function(
+        "unbuilt",
+        3,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |c| {
+            let text = |i| c.get::<String>(i);
+            Ok(unbuilt(&text(0)?, &text(1)?, &text(2)?))
+        },
+    )?;
     let ids = conn
         .prepare(&format!(
             "SELECT id FROM item WHERE characters <> '' AND {}
                 AND NOT EXISTS (SELECT 1 FROM study_text s WHERE s.kind = item.kind
                     AND s.characters = item.characters AND s.reading = item.reading
                     AND instr(s.mnemonic, '{MARK}') > 0
+                    AND NOT unbuilt(s.kind, s.characters, s.mnemonic)
                     AND (s.kind = 'component' OR length(s.sentence)
                         - length(replace(s.sentence, char(10), '')) >= {}))
              ORDER BY stage = 9, stage, id LIMIT ?1",
@@ -563,7 +601,7 @@ fn mnemonic(b: &Brief, d: &Draft) -> String {
         .collect();
     match b.kind.as_str() {
         "component" => format!("{looks}{MARK}{meaning}**\n{story}"),
-        "kanji" if !d.parts.is_empty() => format!(
+        _ if !parts.is_empty() && !divided(b, d) => format!(
             "{}{MARK}{meaning}**\n{looks}{stop}\n**{sound}** ({}){MARK}{meaning}**\n{story}",
             parts.join(" + "),
             d.reading
@@ -575,6 +613,13 @@ fn mnemonic(b: &Brief, d: &Draft) -> String {
         _ if !parts.is_empty() => format!("{}{MARK}{meaning}**\n{story}", parts.join(" + ")),
         _ => format!("**{sound}** ({}){MARK}{meaning}**\n{story}", d.reading),
     }
+}
+
+/// Whether the pieces of a word share out its reading. Those of a kanji, and
+/// of a word such as 大人, are shapes; the sound comes after them.
+fn divided(b: &Brief, d: &Draft) -> bool {
+    let kana: String = d.parts.iter().map(|p| p.kana.trim()).collect();
+    b.kind == "vocab" && !d.parts.is_empty() && !kana.chars().any(is_kanji)
 }
 
 fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
@@ -610,8 +655,24 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             count(&d.looks)
         );
     }
-    if b.kind == "kanji" && !d.parts.is_empty() {
-        check_parts(b, d)?;
+    let several = b.kind == "vocab" && items::kanji_in(&b.characters).len() > 1;
+    ensure!(
+        !several || !d.parts.is_empty(),
+        "a word of several kanji needs parts"
+    );
+    if component || d.parts.is_empty() || divided(b, d) {
+        // Nothing to compare the shapes with.
+    } else {
+        if b.kind == "kanji" {
+            check_parts(b, d)?;
+        } else {
+            let shapes: String = d.parts.iter().map(|p| p.kana.trim()).collect();
+            let kanji: String = b.characters.chars().filter(|c| is_kanji(*c)).collect();
+            ensure!(
+                d.parts.len() > 1 && shapes == kanji,
+                "{shapes} isn't {kanji}"
+            );
+        }
         ensure!(
             has(&d.looks, &d.meaning),
             "no {} in: {}",
@@ -622,8 +683,8 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             ensure!(has(&d.looks, &p.en), "no {} in: {}", p.en, d.looks);
         }
     }
-    if b.kind == "vocab" && !d.parts.is_empty() {
-        ensure!(b.kind == "vocab" && d.parts.len() > 1, "pieces don't fit");
+    if divided(b, d) {
+        ensure!(d.parts.len() > 1, "pieces don't fit");
         let kana: String = d.parts.iter().map(|p| p.kana.as_str()).collect();
         ensure!(
             norm_reading(&kana) == norm_reading(&b.reading),
@@ -646,8 +707,11 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             b.characters
         );
     }
-    let text = mnemonic(b, d);
-    // Sound puns go wrong with some words, whatever the prompt says.
+    check_words(&mnemonic(b, d))
+}
+
+/// Sound puns go wrong with some words, whatever the prompt says.
+fn check_words(text: &str) -> Result<()> {
     let lower = text.to_lowercase();
     let word = lower
         .split(|c: char| !c.is_ascii_alphabetic())
@@ -881,6 +945,132 @@ pub fn write_all(conn: &Connection, llm: &Llm, limit: i64, jobs: usize) -> Resul
     Ok((done, total))
 }
 
+/// Kanji being studied without a chosen story, the first lessons first.
+pub fn unpicked(conn: &Connection, limit: i64) -> Result<Vec<Item>> {
+    let ids = conn
+        .prepare(&format!(
+            "SELECT id FROM item WHERE kind = 'kanji' AND characters <> '' AND {}
+                AND NOT EXISTS (SELECT 1 FROM koohii k WHERE k.kanji = item.characters AND k.pick)
+             ORDER BY stage = 9, stage, id LIMIT ?1",
+            items::SHOWN
+        ))?
+        .query_map([limit], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let list = ids.into_iter().map(|id| items::get(conn, id));
+    Ok(list
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// What is needed to choose the main story of one kanji.
+pub struct Choice {
+    kanji: String,
+    card: Value,
+    stories: Vec<koohii::Story>,
+}
+
+/// With `again`, the main story of now is out.
+pub fn choice(conn: &Connection, item: &Item, again: bool) -> Result<Choice> {
+    let b = brief(conn, item, false)?;
+    let mut card = b.about;
+    let mut stories = koohii::of(conn, &item.characters)?;
+    if again && stories.first().is_some_and(|s| s.pick) {
+        card["rejected"] = json!(stories.remove(0).text);
+    }
+    stories.retain(|s| !s.author.is_empty() && check_words(&s.text).is_ok());
+    let numbered = stories.iter().enumerate();
+    card["stories"] = numbered
+        .map(|(i, s)| json!({ "number": i + 1, "text": s.text }))
+        .collect();
+    if !again {
+        card["ours"] = json!(b.have.mnemonic.lines().nth(1));
+    }
+    Ok(Choice {
+        kanji: item.characters.clone(),
+        card,
+        stories,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct Picked {
+    id: usize,
+    pick: usize,
+    #[serde(default)]
+    story: String,
+}
+
+/// The main story of each kanji. Slow: don't hold the database.
+pub fn pick(llm: &Llm, list: &[Choice]) -> Result<Vec<Result<koohii::Story>>> {
+    let cards: Vec<Value> = list
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut card = c.card.clone();
+            card["id"] = json!(i);
+            card
+        })
+        .collect();
+    let limit = Duration::from_secs(120 + 15 * list.len() as u64);
+    let reply = llm.ask(WRITER_MODEL, PICKER, &json!(cards), limit)?;
+    let picked: Vec<Picked> = serde_json::from_value(reply)?;
+    let one = |(i, c): (usize, &Choice)| -> Result<koohii::Story> {
+        let p = picked.iter().find(|p| p.id == i);
+        let p = p.context("left out of the answer")?;
+        if p.pick > 0 {
+            let story = c.stories.get(p.pick - 1);
+            return story.cloned().context("picked a story that isn't there");
+        }
+        let words = p.story.split_whitespace().count();
+        ensure!((5..=30).contains(&words), "story has {words} words");
+        ensure!(p.story.contains("**"), "no meaning in: {}", p.story);
+        check_words(&p.story)?;
+        Ok(koohii::Story {
+            kanji: c.kanji.clone(),
+            author: String::new(),
+            votes: 0,
+            text: p.story.trim().into(),
+            pick: true,
+        })
+    };
+    Ok(list.iter().enumerate().map(one).collect())
+}
+
+/// Choose the main story of every kanji that has none yet.
+pub fn pick_all(conn: &Connection, llm: &Llm, limit: i64, jobs: usize) -> Result<(usize, usize)> {
+    let (mut done, mut total) = (0, 0);
+    for turn in 0..3 {
+        let mut todo = Vec::new();
+        for item in unpicked(conn, limit - done as i64)? {
+            todo.push(choice(conn, &item, false)?);
+        }
+        if turn == 0 {
+            total = todo.len();
+        }
+        let results = in_pieces(&todo, 10, jobs, |piece| {
+            pick(llm, piece).unwrap_or_else(|e| {
+                println!("  batch failed: {e:#}");
+                piece.iter().map(|_| Err(anyhow!("no answer"))).collect()
+            })
+        });
+        for (c, result) in todo.iter().zip(results) {
+            match result {
+                Ok(story) => {
+                    koohii::choose(conn, &story)?;
+                    done += 1;
+                }
+                Err(e) => println!("  again: {} ({e:#})", c.kanji),
+            }
+        }
+        if done == total {
+            break;
+        }
+    }
+    Ok((done, total))
+}
+
 /// How good a mnemonic is, 1 to 5; the worse of its two sides counts.
 #[derive(Debug, Clone, Deserialize)]
 struct Verdict {
@@ -1073,6 +1263,8 @@ mod tests {
     #[test]
     fn a_mnemonic_must_hold_together() {
         let weekend = vocab("週末", "しゅうまつ");
+        // Only a word without several kanji may live on its sound.
+        let heard = vocab("しゅうまつ", "しゅうまつ");
         let draft = |sound: &str, reading: &str, story: &str| Draft {
             id: 0,
             parts: Vec::new(),
@@ -1085,9 +1277,9 @@ mod tests {
         };
         let story = "Your shoe mats won't let you leave all weekend.";
         let good = draft("shoe mats", "しゅうまつ", story);
-        assert!(check_mnemonic(&weekend, &good).is_ok());
+        assert!(check_mnemonic(&heard, &good).is_ok());
         assert_eq!(
-            mnemonic(&weekend, &good),
+            mnemonic(&heard, &good),
             format!("**shoe mats** (しゅうまつ) = **weekend**\n{story}")
         );
         let pieces = |end: &str| Draft {
@@ -1110,7 +1302,39 @@ mod tests {
             draft("coat", "しゅう", story),          // sound not in the story
             draft("shoe", "しゅう", "Your shoe is on the mat."), // meaning not in the story
         ] {
-            assert!(check_mnemonic(&weekend, &bad).is_err());
+            assert!(check_mnemonic(&heard, &bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_word_of_several_kanji_is_built_from_them() {
+        let adult = vocab("大人", "おとな");
+        let draft = |parts: &[(&str, &str)]| Draft {
+            id: 0,
+            parts: parts
+                .iter()
+                .map(|(en, kana)| Piece {
+                    en: en.to_string(),
+                    kana: kana.to_string(),
+                })
+                .collect(),
+            sound: "auto".into(),
+            reading: "おと".into(),
+            meaning: "adult".into(),
+            looks: "A big person must be an adult, so you pay full price.".into(),
+            story: "The auto only starts for an adult.".into(),
+            sentences: Vec::new(),
+        };
+        let good = draft(&[("big", "大"), ("person", "人")]);
+        assert!(check_mnemonic(&adult, &good).is_ok());
+        let text = mnemonic(&adult, &good);
+        assert!(text.starts_with("big (大) + person (人) = **adult**\nA big person"));
+        assert!(text.contains("\n**auto** (おと) = **adult**\n"));
+        assert!(!unbuilt("vocab", "大人", &text));
+        assert!(unbuilt("vocab", "大人", "**auto** (おとな) = **adult**\nx"));
+        assert!(!unbuilt("vocab", "休む", "**yah** (や) = **rest**\nx"));
+        for bad in [draft(&[]), draft(&[("big", "大"), ("tree", "木")])] {
+            assert!(check_mnemonic(&adult, &bad).is_err());
         }
     }
 

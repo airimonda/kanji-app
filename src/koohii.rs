@@ -3,6 +3,9 @@
 //! build: the owner imports a file into their own database, and every story
 //! is shown with its author.
 //!
+//! One story per kanji is the main mnemonic: Claude picks the one that uses the
+//! parts on the card, or writes its own (no author) if none does (`llm::pick`).
+//!
 //! The file is the CSV with one kanji per line that ends in up to five
 //! stories: `;1) [[author](link)] 9-8-2006(135): text`. The fields before
 //! them come from a printed book and are never stored.
@@ -24,6 +27,9 @@ pub struct Story {
     pub author: String,
     pub votes: i64,
     pub text: String,
+    /// The main mnemonic of this kanji.
+    #[serde(default)]
+    pub pick: bool,
 }
 
 fn regex(pattern: &str) -> Regex {
@@ -87,6 +93,7 @@ pub fn parse(file: &str) -> Vec<Story> {
                     author: head[1].to_string(),
                     votes: head[2].parse().unwrap_or(0),
                     text,
+                    pick: false,
                 });
             }
         }
@@ -100,8 +107,8 @@ pub fn store(conn: &mut Connection, stories: &[Story], version: &str) -> Result<
     tx.execute("DELETE FROM koohii", [])?;
     for s in stories {
         tx.execute(
-            "INSERT INTO koohii(kanji, author, votes, text) VALUES (?1, ?2, ?3, ?4)",
-            params![s.kanji, s.author, s.votes, s.text],
+            "INSERT INTO koohii(kanji, author, votes, text, pick) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![s.kanji, s.author, s.votes, s.text, s.pick],
         )?;
     }
     crate::db::set_meta(&tx, VERSION, version)?;
@@ -126,7 +133,29 @@ pub fn version(conn: &Connection) -> Result<String> {
     Ok(crate::db::get_meta(conn, VERSION)?.unwrap_or_default())
 }
 
-/// The stories of one kanji, most liked first.
+/// Make this the main story of its kanji; a new one is added. Claude's earlier
+/// one goes.
+pub fn choose(conn: &Connection, story: &Story) -> Result<()> {
+    conn.execute(
+        "DELETE FROM koohii WHERE kanji = ?1 AND author = ''",
+        [&story.kanji],
+    )?;
+    conn.execute(
+        "UPDATE koohii SET pick = (author = ?2 AND text = ?3) WHERE kanji = ?1",
+        params![story.kanji, story.author, story.text],
+    )?;
+    if story.author.is_empty() {
+        conn.execute(
+            "INSERT INTO koohii(kanji, author, votes, text, pick) VALUES (?1, '', 0, ?2, 1)",
+            [&story.kanji, &story.text],
+        )?;
+    }
+    // Any other value tells the iPhone to get the stories again.
+    let stamp: String = conn.query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?;
+    crate::db::set_meta(conn, VERSION, &stamp)
+}
+
+/// The stories of one kanji: the main one, then the most liked.
 pub fn of(conn: &Connection, kanji: &str) -> Result<Vec<Story>> {
     select(conn, "WHERE kanji = ?1", [kanji])
 }
@@ -137,7 +166,8 @@ pub fn all(conn: &Connection) -> Result<Vec<Story>> {
 
 fn select(conn: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<Vec<Story>> {
     let mut st = conn.prepare_cached(&format!(
-        "SELECT kanji, author, votes, text FROM koohii {filter} ORDER BY kanji, votes DESC, id"
+        "SELECT kanji, author, votes, text, pick FROM koohii {filter}
+         ORDER BY kanji, pick DESC, votes DESC, id"
     ))?;
     let rows = st.query_map(args, |r| {
         Ok(Story {
@@ -145,6 +175,7 @@ fn select(conn: &Connection, filter: &str, args: impl rusqlite::Params) -> Resul
             author: r.get(1)?,
             votes: r.get(2)?,
             text: r.get(3)?,
+            pick: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -153,6 +184,32 @@ fn select(conn: &Connection, filter: &str, args: impl rusqlite::Params) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chosen_story_comes_first() {
+        let mut conn = crate::db::open(Path::new(":memory:")).unwrap();
+        let story = |author: &str, votes| Story {
+            kanji: "休".into(),
+            author: author.into(),
+            votes,
+            text: format!("by {author}"),
+            pick: false,
+        };
+        store(&mut conn, &[story("ann", 9), story("bob", 1)], "1").unwrap();
+        let first = |conn: &Connection| of(conn, "休").unwrap()[0].author.clone();
+        assert_eq!(first(&conn), "ann");
+        choose(&conn, &story("bob", 1)).unwrap();
+        assert_eq!(first(&conn), "bob");
+        assert_ne!(version(&conn).unwrap(), "1");
+        choose(&conn, &story("", 0)).unwrap();
+        choose(&conn, &story("", 0)).unwrap();
+        assert_eq!((first(&conn).as_str(), all(&conn).unwrap().len()), ("", 3));
+        choose(&conn, &story("ann", 9)).unwrap();
+        assert_eq!(
+            (first(&conn).as_str(), all(&conn).unwrap().len()),
+            ("ann", 2)
+        );
+    }
 
     #[test]
     fn reads_stories_and_leaves_the_book_out() {

@@ -206,6 +206,8 @@ fn main() -> Result<()> {
                 println!("{rated} rated, {weak} were forced, {better} are better now");
                 return Ok(());
             }
+            let (done, total) = llm::pick_all(&conn, &llm, limit, jobs)?;
+            println!("chose the main story of {done} of {total} kanji");
             let (done, total) = llm::write_all(&conn, &llm, limit, jobs)?;
             println!("wrote {done} of {total}");
             if done < total {

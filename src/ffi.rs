@@ -207,7 +207,10 @@ pub unsafe extern "C" fn kanji_write_missing(core: *const Core, limit: i64) -> u
     }
     // Its own connection, so the app stays quick meanwhile.
     let done = db::open(&core.path).and_then(|conn| {
-        let texts = llm::Llm::find().map(|llm| llm::write_all(&conn, &llm, limit, 2));
+        let texts = llm::Llm::find().map(|llm| {
+            llm::pick_all(&conn, &llm, limit, 2)?;
+            llm::write_all(&conn, &llm, limit, 2)
+        });
         voice::fill(&conn, 500, 1, |_| ())?;
         texts.transpose()
     });

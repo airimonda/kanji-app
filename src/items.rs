@@ -115,7 +115,8 @@ pub struct ItemView {
     pub kun: Vec<String>,
     /// Mnemonic and example sentence written by Claude.
     pub written: Option<llm::StudyText>,
-    /// Kanji Koohii stories for a kanji, most liked first.
+    /// Stories for a kanji, the main one first (src/koohii.rs). A word of one
+    /// kanji has the main story of that kanji.
     pub stories: Vec<koohii::Story>,
 }
 
@@ -180,6 +181,10 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
     }
     let stories = if item.kind == "kanji" {
         koohii::of(conn, &item.characters)?
+    } else if let ("vocab", [k]) = (item.kind.as_str(), kanji.as_slice()) {
+        let mut main = koohii::of(conn, &k.characters)?;
+        main.truncate(1);
+        main
     } else {
         Vec::new()
     };

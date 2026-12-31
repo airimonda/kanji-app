@@ -3,7 +3,7 @@
 use crate::course::{self, Course, Progress, TIERS};
 use crate::items::{self, Edit, Filter, SHOWN};
 use crate::llm::{self, Llm};
-use crate::{components, db, dict, game, meaning, srs, voice, wanikani, wanikani_api};
+use crate::{components, db, dict, game, koohii, meaning, srs, voice, wanikani, wanikani_api};
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -538,24 +538,34 @@ async fn clip(State(app): Shared, Query(q): Query<Say>) -> Result<Response, ApiE
 
 async fn write_text(State(app): Shared, Path(id): Path<i64>) -> Api {
     let llm = claude(&app)?;
-    let brief = {
+    let (brief, choice) = {
         let conn = app.db();
-        llm::brief(&conn, &items::get(&conn, id)?.ok_or_else(not_found)?, true)?
+        let item = items::get(&conn, id)?.ok_or_else(not_found)?;
+        let choice = match item.kind.as_str() {
+            "kanji" => Some(llm::choice(&conn, &item, true)?),
+            _ => None,
+        };
+        (llm::brief(&conn, &item, true)?, choice)
     };
     let job = move || -> Result<_> {
         let mut last = anyhow::anyhow!("no text");
+        // Without a choice the most liked story stays.
+        let story = choice.and_then(|c| llm::pick(&llm, &[c]).ok()?.pop()?.ok());
         for _ in 0..2 {
             match llm::write(&llm, std::slice::from_ref(&brief))?.pop() {
-                Some(Ok(draft)) => return Ok((brief, draft)),
+                Some(Ok(draft)) => return Ok((brief, draft, story)),
                 Some(Err(e)) => last = e,
                 None => {}
             }
         }
         Err(last)
     };
-    let (brief, draft) = tokio::task::spawn_blocking(job).await?.map_err(upstream)?;
+    let (brief, draft, story) = tokio::task::spawn_blocking(job).await?.map_err(upstream)?;
     let conn = app.db();
     llm::save(&conn, &brief, &draft)?;
+    if let Some(story) = story {
+        koohii::choose(&conn, &story)?;
+    }
     item_json(&conn, items::get(&conn, id)?)
 }
 

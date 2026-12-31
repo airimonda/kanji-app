@@ -110,7 +110,9 @@ pub fn open(path: &Path) -> Result<Connection> {
             kanji  TEXT NOT NULL,
             author TEXT NOT NULL,
             votes  INTEGER NOT NULL,
-            text   TEXT NOT NULL
+            text   TEXT NOT NULL,
+            -- 1: the main mnemonic of this kanji. Claude's own have no author.
+            pick   INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS koohii_kanji ON koohii(kanji);
         -- Speech made by Kokoro (src/voice.rs): AAC, by text in hiragana.
@@ -122,6 +124,14 @@ pub fn open(path: &Path) -> Result<Connection> {
         DROP TABLE IF EXISTS judged; -- a cache from an earlier version
         "#,
     )?;
+    let picks: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('koohii') WHERE name = 'pick')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !picks {
+        conn.execute_batch("ALTER TABLE koohii ADD COLUMN pick INTEGER NOT NULL DEFAULT 0")?;
+    }
     crate::sync::prepare(&conn)?;
     Ok(conn)
 }

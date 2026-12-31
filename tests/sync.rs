@@ -231,6 +231,7 @@ fn stories_reach_the_phone_once_and_can_go_again() {
         author: "ann".into(),
         votes: 3,
         text: "A person by a tree.".into(),
+        pick: true,
     };
     let ask = |p: &mut Pair| {
         let message = sync::clips(&p.phone).unwrap();

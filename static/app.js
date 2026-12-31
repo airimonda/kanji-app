@@ -431,9 +431,10 @@
   }
 
   // Stories by Kanji Koohii members, each with its author (their licence asks for that).
+  // Claude's own have no author.
   function storyList(stories) {
     const bold = (text) => text.split('**').map((part, i) => (i % 2 ? h('strong', null, part) : part));
-    return stories.map((s) => h('div', { class: 'story' }, h('p', null, bold(s.text)), h('p', { class: 'muted small' }, `${s.author}, Kanji Koohii`)));
+    return stories.map((s) => h('div', { class: 'story' }, h('p', null, bold(s.text)), s.author ? h('p', { class: 'muted small' }, `${s.author}, Kanji Koohii`) : null));
   }
 
   // A kanji in the order it is remembered: what it means, how its parts make
@@ -470,11 +471,59 @@
     );
   }
 
+  // A word the same way: its kanji and how they make the meaning, then the
+  // sound. Words in kana have nothing to build and keep the plain list.
+  function wordStudy(item) {
+    const lines = item.kind === 'vocab' && item.written ? item.written.mnemonic.split('\n') : [];
+    const [first, meaning] = (lines[0] || '').replace(/\*\*$/, '').split(' = **');
+    if (!meaning) return null;
+    const built = first.includes(' + ');
+    const at = lines.findIndex((x) => x.startsWith('**'));
+    const hook = at < 0 ? null : lines[at].match(/^\*\*(.+?)\*\* \((.+?)\) = /);
+    let parts;
+    let picture;
+    if (built) {
+      parts = first.split(' + ').map((x) => x.match(/^(.+) \((.+)\)$/));
+      if (parts.includes(null)) return null;
+      parts = parts.map((x) => ({ name: x[1], shape: x[2] }));
+      picture = h('p', null, lines[1]);
+    } else {
+      if (item.kanji.length !== 1 || !item.stories.length) return null;
+      parts = [{ name: item.kanji[0].meanings[0] || '', shape: item.kanji[0].characters }];
+      picture = storyList(item.stories);
+    }
+    const others = (item.meanings || []).filter((x) => x.toLowerCase() !== meaning.toLowerCase());
+    const step = (name, ...content) => h('section', null, h('h2', null, name), content);
+    const fold = (name, content) => (content ? h('details', { class: 'more' }, h('summary', null, name), content) : null);
+    const chips = parts.map((p, i) => [
+      i ? h('span', { class: 'plus' }, '+') : null,
+      h('span', { class: 'part' }, h('b', { lang: 'ja', class: p.shape.length > 2 ? 'long' : null }, p.shape), p.name),
+    ]);
+    const story = hook ? lines.slice(at + 1).join(' ') : '';
+    return h(
+      'div',
+      { class: 'study' },
+      h('p', { class: 'means' }, meaning),
+      others.length ? h('p', { class: 'muted' }, `also ${enList(others)}`) : null,
+      step('See it', h('div', { class: 'build' }, chips), picture),
+      step('Hear it', h('div', { class: 'build' }, readingGuide(item.readings), hook ? h('span', null, 'sounds like ', h('strong', null, hook[1])) : null), story ? h('p', null, story) : null),
+      h(
+        'div',
+        { class: 'folds' },
+        fold('Example sentences', exampleList(item.written.sentences)),
+        built ? fold('Kanji', partList(item.kanji)) : null,
+      ),
+      item.context ? facts([['Context', h('span', { lang: 'ja' }, item.context)]]) : null,
+    );
+  }
+
+  const studyOf = (item) => kanjiStudy(item) || wordStudy(item);
+
   // Ask Claude for a mnemonic and an example. Takes about 10 to 20 seconds.
   const writeText = (item) => api('POST', `/api/items/${item.id}/write`, {}, 180000);
 
   function itemFacts(item) {
-    const study = kanjiStudy(item);
+    const study = studyOf(item);
     if (study) return study;
     return facts([
       ['Meanings', enList(item.meanings)],
@@ -1737,6 +1786,7 @@
         asked[item.id].then(
           (full) => {
             item.written = full.written;
+            item.stories = full.stories;
             written.replaceChildren(itemFacts(item));
           },
           (error) => (note.textContent = `No mnemonic yet: ${error.message}`),
@@ -2016,7 +2066,7 @@
       }
     });
 
-    const study = kanjiStudy({ ...item, context: '' }); // the context is in the form
+    const study = studyOf({ ...item, context: '' }); // the context is in the form
     const right = (ok, bad) => `${ok || 0} right, ${bad || 0} wrong`;
     v.root.replaceChildren(
       h('p', null, h('a', { class: 'button', href: '#/items' }, 'Back to library')),

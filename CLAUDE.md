@@ -149,6 +149,13 @@ Don't commit these files. Add them to `.gitignore`.
   `person (亻) + tree (木) = **rest**`, a sentence in which the parts turn into the meaning, and then
   the sound hook. Code checks that the parts are in the kanji, cover all of it and have the same names
   as the component cards (`pieces`, `check_parts`). KRADFILE's stand-ins (化 for 亻) are replaced in `dict.rs`.
+- The main mnemonic is a story in which the parts turn into the meaning, always shown first ("See it");
+  the sound hook comes second ("Hear it"). For a kanji, Claude picks a usable Kanji Koohii story and writes
+  its own only if there is none (`PICKER`, `pick_all`; `koohii.pick`, own ones have no author). The owner
+  wants Koohii stories wherever one is usable, so don't make the picker strict. A word of one kanji shows the
+  story of that kanji. A word of several kanji must be built from them (`unbuilt`); if its reading can't be
+  divided (大人), it gets the pieces and a sound hook. Words in kana have only the sound.
+- "Write a new mnemonic" on a kanji also takes another main story.
 - `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
 - Three example sentences per kanji and word (`SENTENCES`); components only get a mnemonic.
 - `kanji write` fills in missing text in batches; a lesson asks for its own if it is missing.
