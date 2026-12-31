@@ -584,6 +584,12 @@ impl Course {
         self.by_kanji.get(kanji).copied()
     }
 
+    /// Index of the level of its latest kanji.
+    pub fn level_of_item(&self, item: &Item) -> Option<usize> {
+        let kanji = items::kanji_in(&item.characters);
+        kanji.iter().filter_map(|k| self.level_of(k)).max()
+    }
+
     pub fn figure(&self, index: usize) -> (&'static str, &'static str) {
         FIGURES[index % FIGURES.len()]
     }
@@ -699,10 +705,8 @@ impl Progress {
         let now = self.current(course).map_or(0, |s| s.level);
         // Stable, so equal items keep the order in which they were added.
         list.sort_by_key(|i| {
-            let kanji = items::kanji_in(&i.characters);
-            let level = kanji.iter().filter_map(|k| course.level_of(k)).max();
             let word = i.kind == "vocab";
-            match level {
+            match course.level_of_item(i) {
                 _ if i.kind == "component" => (0, false, 0, false),
                 Some(l) if l < now => (1, word, l, false),
                 Some(l) => (2, false, l, word),

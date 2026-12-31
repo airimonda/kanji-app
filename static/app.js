@@ -1709,9 +1709,9 @@
   function lessonsScreen(v) {
     loadInto(
       v,
-      () => api('GET', '/api/lessons'),
+      () => api('GET', '/api/lessons/waiting'),
       (data) => {
-        if (!data.items.length) {
+        if (!data.next.length) {
           v.root.append(h('h1', null, 'Lessons'));
           if (data.waiting > 0) {
             v.root.append(
@@ -1723,9 +1723,78 @@
           }
           return;
         }
-        studyBatch(v, data.items);
+        lessonPicker(v, data);
       },
     );
+  }
+
+  // What to learn now. The next batch is picked already, so Start is enough.
+  function lessonPicker(v, data) {
+    const picked = new Set(data.next);
+    const tiles = new Map(); // id -> button
+    const status = h('p', { class: 'muted small', role: 'status' });
+    const start = h('button', { type: 'button', class: 'primary' });
+    const clear = h('button', { type: 'button' }, 'Clear');
+
+    function update(message) {
+      const n = picked.size;
+      for (const [id, tile] of tiles) tile.setAttribute('aria-pressed', String(picked.has(id)));
+      start.textContent = n ? `Start ${n} ${n === 1 ? 'lesson' : 'lessons'}` : 'Pick something to learn';
+      start.disabled = !n;
+      clear.disabled = !n;
+      status.textContent = message || `${n} picked. You can start ${data.left_today} today.`;
+    }
+
+    function toggle(id) {
+      if (picked.delete(id)) return update();
+      if (picked.size >= data.left_today) return update(`${data.left_today} is all for today. Unpick one first, or raise the limit in settings.`);
+      picked.add(id);
+      update();
+    }
+
+    function tile(x) {
+      const button = h(
+        'button',
+        { type: 'button', class: 'tile pick', onclick: () => toggle(x.id) },
+        h('b', { lang: 'ja' }, x.characters || '?'),
+        x.kind === 'vocab' && x.reading && x.reading !== x.characters ? h('span', { class: 'small', lang: 'ja' }, x.reading) : null,
+        h('span', { class: 'small' }, x.meaning || ''),
+      );
+      tiles.set(x.id, button);
+      return h('li', null, button);
+    }
+
+    function group(g, i) {
+      const words = g.items.filter((x) => x.kind === 'vocab');
+      const signs = g.items.filter((x) => x.kind !== 'vocab');
+      const count = [signs.length ? `${signs.length} kanji` : null, words.length ? `${words.length} ${words.length === 1 ? 'word' : 'words'}` : null].filter(Boolean).join(', ');
+      return h(
+        'details',
+        { class: 'more', open: i === 0 || g.items.some((x) => picked.has(x.id)) },
+        h('summary', null, h('b', null, g.name || 'Other'), ' ', g.name_ja ? h('span', { lang: 'ja' }, g.name_ja) : null, h('span', { class: 'muted small' }, ` ${count}${g.current ? ', your current one' : ''}`)),
+        signs.length ? h('ul', { class: 'tiles' }, signs.map(tile)) : null,
+        words.length ? h('ul', { class: 'tiles words' }, words.map(tile)) : null,
+      );
+    }
+
+    clear.addEventListener('click', () => {
+      picked.clear();
+      update();
+    });
+    start.addEventListener('click', async () => {
+      start.disabled = true;
+      status.textContent = 'Loading…';
+      try {
+        const { items } = await api('GET', `/api/lessons?ids=${[...picked].join(',')}`);
+        if (!v.alive) return;
+        if (items.length) studyBatch(v, items);
+        else lessonsScreen(v); // learned on another device meanwhile
+      } catch (error) {
+        update(error.message);
+      }
+    });
+    v.root.replaceChildren(h('h1', null, 'Pick your lessons'), h('div', { class: 'picker-bar' }, h('div', { class: 'row' }, start, clear), status), h('div', { class: 'picker' }, data.groups.map(group)));
+    update();
   }
 
   function studyBatch(v, items) {

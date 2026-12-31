@@ -15,7 +15,7 @@ use chrono::{Local, TimeZone};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -161,6 +161,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/grade", post(grade))
         .route("/api/undo", post(undo))
         .route("/api/lessons", get(lessons))
+        .route("/api/lessons/waiting", get(waiting_lessons))
         .route("/api/lessons/finish", post(finish_lessons))
         .route("/api/items", get(list_items))
         .route(
@@ -644,7 +645,61 @@ async fn undo(State(app): Shared, Json(u): Json<Undo>) -> Api {
     }
 }
 
-async fn lessons(State(app): Shared) -> Api {
+#[derive(Deserialize)]
+struct LessonQuery {
+    /// Picked by hand, with commas between them; empty for the next batch.
+    #[serde(default)]
+    ids: String,
+}
+
+/// Everything that waits, in the order it is taught.
+fn lesson_queue(app: &App, conn: &Connection) -> Result<Vec<items::Item>> {
+    let mut list = items::lessons(conn, -1)?;
+    if let Ok(course) = app.course(conn) {
+        Progress::load(conn)?.sort_lessons(course, &mut list);
+    }
+    Ok(list)
+}
+
+/// The picker: waiting items by constellation, the one of now first.
+async fn waiting_lessons(State(app): Shared) -> Api {
+    let conn = app.db();
+    let list = lesson_queue(&app, &conn)?;
+    let left = lessons_left(&conn, db::now())?.map_or(list.len(), |l| list.len().min(l as usize));
+    let batch = setting(&conn, "lesson_batch")? as usize;
+    let next: Vec<i64> = list.iter().take(batch.min(left)).map(|i| i.id).collect();
+    let course = app.course(&conn).ok();
+    let now = match course {
+        Some(c) => Progress::load(&conn)?.current(c).map(|s| s.level - 1),
+        None => None,
+    };
+    let mut groups: BTreeMap<_, Vec<Value>> = BTreeMap::new();
+    for i in &list {
+        let level = course.and_then(|c| c.level_of_item(i));
+        // Then the levels in order, and last what belongs to none.
+        let key = (level.is_none(), level != now, level);
+        groups.entry(key).or_default().push(json!({
+            "id": i.id, "kind": i.kind, "characters": i.characters,
+            "reading": i.reading, "meaning": i.meanings.first(),
+        }));
+    }
+    let groups: Vec<Value> = groups
+        .into_iter()
+        .map(|((_, _, level), items)| {
+            let name = level.zip(course).map(|(l, c)| c.figure(l));
+            json!({
+                "level": level.map(|l| l + 1), "name": name.map(|n| n.0),
+                "name_ja": name.map(|n| n.1), "current": level.is_some() && level == now,
+                "items": items,
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "groups": groups, "next": next, "waiting": list.len(), "left_today": left }),
+    ))
+}
+
+async fn lessons(State(app): Shared, Query(q): Query<LessonQuery>) -> Api {
     let conn = app.db();
     let waiting = items::count(
         &conn,
@@ -653,11 +708,15 @@ async fn lessons(State(app): Shared) -> Api {
     )?;
     let left = lessons_left(&conn, db::now())?.map_or(waiting, |l| l.min(waiting));
     let batch = setting(&conn, "lesson_batch")?;
-    let mut list = items::lessons(&conn, -1)?;
-    if let Ok(course) = app.course(&conn) {
-        Progress::load(&conn)?.sort_lessons(course, &mut list);
-    }
-    list.truncate(batch.min(left).max(0) as usize);
+    let mut list = lesson_queue(&app, &conn)?;
+    let picked: Vec<i64> = q.ids.split(',').filter_map(|i| i.parse().ok()).collect();
+    let size = if picked.is_empty() {
+        batch.min(left)
+    } else {
+        list.retain(|i| picked.contains(&i.id));
+        left
+    };
+    list.truncate(size.max(0) as usize);
     let list = views(&conn, list)?;
     Ok(Json(
         json!({ "items": list, "waiting": waiting, "left_today": left, "batch_size": batch }),

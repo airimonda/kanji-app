@@ -428,6 +428,25 @@ async fn add_learn_edit_delete() {
         (l["items"].as_array().unwrap().len(), &l["waiting"]),
         (2, &json!(4))
     );
+    // Picked by hand: any of them, but not more than today's limit.
+    let (_, w) = call(&app, "GET", "/api/lessons/waiting", Value::Null).await;
+    assert_eq!(
+        (w["next"].as_array().unwrap().len(), &w["left_today"]),
+        (2, &json!(3))
+    );
+    let groups = w["groups"].as_array().unwrap();
+    let all: Vec<String> = groups
+        .iter()
+        .flat_map(|g| g["items"].as_array().unwrap())
+        .map(|i| i["id"].to_string())
+        .collect();
+    assert_eq!(all.len(), 4);
+    let get = |ids: String| format!("/api/lessons?ids={ids}");
+    let (_, one) = call(&app, "GET", &get(all[3].clone()), Value::Null).await;
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    assert_eq!(one["items"][0]["id"].to_string(), all[3]);
+    let (_, most) = call(&app, "GET", &get(all.join(",")), Value::Null).await;
+    assert_eq!(most["items"].as_array().unwrap().len(), 3);
     let ids: Vec<i64> = l["items"]
         .as_array()
         .unwrap()
