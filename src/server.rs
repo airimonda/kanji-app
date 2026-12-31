@@ -283,7 +283,9 @@ fn midnight(now: i64) -> i64 {
 
 /// How many of the due reviews are for today. The rest wait for later days, so
 /// a backlog never lands all at once.
-fn reviews_left(conn: &Connection, now: i64, due: i64) -> Result<i64> {
+///
+/// The kanji that complete the constellation of now are few, and always count.
+fn reviews_left(conn: &Connection, now: i64, due: i64, first: &[String]) -> Result<i64> {
     let limit = setting(conn, "daily_review_limit")?;
     if limit == 0 {
         return Ok(due);
@@ -293,7 +295,8 @@ fn reviews_left(conn: &Connection, now: i64, due: i64) -> Result<i64> {
         "SELECT count(*) FROM review_log WHERE at >= ?1",
         [midnight(now)],
     )?;
-    Ok((limit - done).clamp(0, due))
+    let first = items::due_first(conn, now, first)?;
+    Ok((limit - done).clamp(0, due).max(first))
 }
 
 /// Lessons still allowed today (local time); None means no limit.
@@ -442,9 +445,12 @@ async fn summary(State(app): Shared) -> Api {
     let lessons = stages["lesson"].as_i64().unwrap_or(0);
     let left = lessons_left(&conn, now)?.map_or(lessons, |l| l.min(lessons));
     let game = game::load(&conn, now)?;
-    let level = match app.course(&conn) {
-        Ok(course) => level_json(course, &Progress::load(&conn)?),
-        Err(_) => Value::Null,
+    let (level, first) = match app.course(&conn) {
+        Ok(course) => {
+            let progress = Progress::load(&conn)?;
+            (level_json(course, &progress), progress.wanted(course))
+        }
+        Err(_) => (Value::Null, Vec::new()),
     };
     Ok(Json(json!({
         "level": level,
@@ -454,7 +460,7 @@ async fn summary(State(app): Shared) -> Api {
         "session_size": setting(&conn, "session_size")?,
         "now": now,
         "due": due,
-        "due_today": reviews_left(&conn, now, due)?,
+        "due_today": reviews_left(&conn, now, due, &first)?,
         "lessons": lessons,
         "lessons_left_today": left,
         "next_review_at": next,
@@ -484,13 +490,17 @@ async fn reviews(State(app): Shared, Query(q): Query<ReviewQuery>) -> Api {
     let now = db::now();
     let size = setting(&conn, "session_size")?;
     let total = items::due_count(&conn, now)?;
+    let first = match app.course(&conn) {
+        Ok(course) => Progress::load(&conn)?.wanted(course),
+        Err(_) => Vec::new(),
+    };
     let open = if q.more {
         total
     } else {
-        reviews_left(&conn, now, total)?
+        reviews_left(&conn, now, total, &first)?
     };
     let round = if size > 0 { size.min(open) } else { open };
-    let list = views(&conn, items::due(&conn, now, Some(round))?)?;
+    let list = views(&conn, items::due(&conn, now, Some(round), &first)?)?;
     Ok(Json(json!({ "total": total, "items": list })))
 }
 
@@ -643,7 +653,12 @@ async fn lessons(State(app): Shared) -> Api {
     )?;
     let left = lessons_left(&conn, db::now())?.map_or(waiting, |l| l.min(waiting));
     let batch = setting(&conn, "lesson_batch")?;
-    let list = views(&conn, items::lessons(&conn, batch.min(left))?)?;
+    let mut list = items::lessons(&conn, -1)?;
+    if let Ok(course) = app.course(&conn) {
+        Progress::load(&conn)?.sort_lessons(course, &mut list);
+    }
+    list.truncate(batch.min(left).max(0) as usize);
+    let list = views(&conn, list)?;
     Ok(Json(
         json!({ "items": list, "waiting": waiting, "left_today": left, "batch_size": batch }),
     ))

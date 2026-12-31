@@ -6,6 +6,7 @@
 //! class, newspaper frequency, stroke count) and JMdict priority tags.
 
 use crate::dict::{self, Entry};
+use crate::items::Item;
 use crate::kana::is_kanji;
 use crate::{db, items};
 use anyhow::{Context, Result};
@@ -680,6 +681,36 @@ impl Progress {
         }
     }
 
+    /// The kanji that still have to glow in the constellation of now, and the few
+    /// left dark in the ones before it. They go first in reviews.
+    pub fn wanted(&self, course: &Course) -> Vec<String> {
+        let Some(now) = self.current(course) else {
+            return Vec::new();
+        };
+        let levels = course.levels[..now.level].iter();
+        let kanji = levels.flat_map(|l| l.kanji.iter());
+        let dark = kanji.filter(|k| self.kanji(k).is_some_and(|k| !k.passed));
+        dark.cloned().collect()
+    }
+
+    /// Lessons in the order that completes one constellation after another:
+    /// kanji up to the one of now, their words, then level by level.
+    pub fn sort_lessons(&self, course: &Course, list: &mut [Item]) {
+        let now = self.current(course).map_or(0, |s| s.level);
+        // Stable, so equal items keep the order in which they were added.
+        list.sort_by_key(|i| {
+            let kanji = items::kanji_in(&i.characters);
+            let level = kanji.iter().filter_map(|k| course.level_of(k)).max();
+            let word = i.kind == "vocab";
+            match level {
+                _ if i.kind == "component" => (0, false, 0, false),
+                Some(l) if l < now => (1, word, l, false),
+                Some(l) => (2, false, l, word),
+                None => (3, false, 0, false),
+            }
+        });
+    }
+
     /// The first level that isn't passed yet.
     pub fn current(&self, course: &Course) -> Option<Status> {
         (0..course.levels.len())
@@ -754,8 +785,70 @@ pub fn unlock_words(conn: &mut Connection, course: &Course, now: i64) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{place, FIGURES, THEMES};
-    use std::collections::HashSet;
+    use super::*;
+
+    #[test]
+    fn one_constellation_goes_before_the_next() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let level = |kanji: &str| Level {
+            tier: 0,
+            theme: "",
+            kanji: kanji.chars().map(String::from).collect(),
+            words: Vec::new(),
+        };
+        // Ten of the first level's eleven glow, so it is passed with one dark.
+        let levels = vec![level("一二三四五六七八九十百"), level("木林"), level("家")];
+        let by_kanji = levels
+            .iter()
+            .enumerate()
+            .flat_map(|(i, l)| l.kanji.iter().map(move |k| (k.clone(), i)))
+            .collect();
+        let course = Course { levels, by_kanji };
+        let add = |kind: &str, chars: &str, stage: i64| {
+            conn.execute(
+                "INSERT INTO item(kind, characters, meanings, stage, available_at, created_at)
+                 VALUES (?1, ?2, '[\"x\"]', ?3, 1, 1)",
+                rusqlite::params![kind, chars, stage],
+            )
+            .unwrap();
+        };
+        for k in "一二三四五六七八九十".chars() {
+            add("kanji", &k.to_string(), 6);
+        }
+        add("vocab", "家", 0);
+        add("kanji", "家", 0);
+        add("vocab", "木の家", 0);
+        add("vocab", "百", 0);
+        add("kanji", "林", 0);
+        add("kanji", "百", 0);
+        add("kanji", "木", 4);
+        add("vocab", "する", 1);
+        let progress = Progress::load(&conn).unwrap();
+        assert_eq!(progress.current(&course).unwrap().level, 2);
+        assert_eq!(progress.wanted(&course), ["百", "木", "林"]);
+
+        let mut list = items::lessons(&conn, -1).unwrap();
+        progress.sort_lessons(&course, &mut list);
+        let order: Vec<_> = list
+            .iter()
+            .map(|i| format!("{} {}", i.kind, i.characters))
+            .collect();
+        let wish = [
+            "kanji 百",
+            "kanji 林",
+            "vocab 百",
+            "kanji 家",
+            "vocab 家",
+            "vocab 木の家",
+        ];
+        assert_eq!(order, wish);
+
+        // 木 comes before shakier items, and is due whatever the cap says.
+        let first = progress.wanted(&course);
+        let due = items::due(&conn, 10, Some(1), &first).unwrap();
+        assert_eq!(due[0].characters, "木");
+        assert_eq!(items::due_first(&conn, 10, &first).unwrap(), 1);
+    }
 
     #[test]
     fn every_themed_kanji_is_in_one_theme() {

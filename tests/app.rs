@@ -161,12 +161,12 @@ fn imported_words_without_a_meaning_are_left_out() {
     let set = |sql: &str| conn.execute(sql, [id]).unwrap();
     set("UPDATE item SET stage = 3, available_at = 1 WHERE id = ?1");
     let due = items::due_count(&conn, now).unwrap();
-    assert!(!has(&items::due(&conn, now, None).unwrap()));
+    assert!(!has(&items::due(&conn, now, None, &[]).unwrap()));
 
     // A meaning brings it back.
     set("UPDATE item SET meanings = '[\"riddle\"]' WHERE id = ?1");
     assert_eq!(items::due_count(&conn, now).unwrap(), due + 1);
-    assert!(has(&items::due(&conn, now, None).unwrap()));
+    assert!(has(&items::due(&conn, now, None, &[]).unwrap()));
     assert!(has(&find("")));
 }
 
@@ -274,7 +274,7 @@ fn import_maps_and_is_idempotent() {
     // A component that was only a picture can't be shown, so it stays out.
     let picture = items::by_wk_id(&conn, 1).unwrap().unwrap();
     assert!(picture.meanings.is_empty());
-    assert!(!items::due(&conn, now, None)
+    assert!(!items::due(&conn, now, None, &[])
         .unwrap()
         .iter()
         .any(|i| i.id == picture.id));

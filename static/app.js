@@ -761,7 +761,6 @@
       ({ s, level }) => {
         const go = (href, next, label, sub) => h('a', { class: `go ${next ? 'next' : ''}`, href }, h('b', null, label), h('span', { class: 'small' }, sub));
         const left = s.lessons_left_today;
-        const lessonSub = !s.lessons ? 'open a level for more' : left > 0 ? `${s.lessons} waiting` : 'daily limit reached';
         const round = s.session_size ? Math.min(s.session_size, s.due_today) : s.due_today;
         const reviewSub = s.due
           ? !s.due_today
@@ -775,6 +774,11 @@
 
         const status = level && level.status;
         const missing = status ? status.needed - status.known : 0;
+        const stages = level ? level.kanji.map((k) => k.stage) : [];
+        const toLearn = stages.filter((x) => x === 0).length;
+        const learning = stages.filter((x) => x > 0 && x < 5).length;
+        const path = [toLearn ? `${toLearn} to learn` : null, learning ? `${learning} on the way` : null].filter(Boolean).join(', ');
+        const lessonSub = !s.lessons ? 'open a level for more' : left <= 0 ? 'daily limit reached' : toLearn ? `${toLearn} kanji for ${status.name} first` : `${s.lessons} waiting`;
         const group = level && level.group;
         const jlpt = level && level.tier;
         v.root.append(
@@ -787,7 +791,7 @@
               status ? h('a', { class: 'lead', href: `#/levels/${status.level}` }, `${jlpt}, level ${level.place} of ${group.levels}`) : null,
               h('h1', null, status ? [status.name, ' ', h('span', { lang: 'ja' }, status.name_ja)] : 'Every constellation is complete'),
               status && status.theme ? h('p', { class: 'theme' }, status.theme) : null,
-              status ? h('p', { class: 'muted' }, `${missing} more glowing kanji to complete it`) : null,
+              status ? h('p', { class: 'muted' }, `${missing} more glowing kanji to complete it${path ? `: ${path}` : ''}`) : null,
             ),
             level ? sky(level) : null,
             h(

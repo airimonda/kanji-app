@@ -124,6 +124,9 @@ Don't commit these files. Add them to `.gitignore`.
 - Grading: no wrong answers moves up one stage. Otherwise drop `ceil(wrong/2)` stages,
   doubled at stage 5 and above, never below 1. From stage 5, a clean late review also skips every
   wait already gone by, up to stage 8 (`grade_late`).
+- One constellation after another (owner's wish, 2026-12-31): lessons and reviews put the kanji of the first
+  level that isn't passed first, with any left dark in earlier levels (`wanted`, `sort_lessons` in
+  `src/course.rs`). Those reviews come even after the daily cap. Words of these levels follow, then the next level.
 - `daily_review_limit` (default 50) caps reviews per day; the rest wait, shakiest first.
 - Meaning check (generous): word forms, longer wordings, typos that aren't real words, every
   dictionary sense, and synonyms (glosses JMdict lists side by side) are all correct. A typo that

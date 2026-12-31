@@ -282,18 +282,21 @@ pub fn count(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> Resul
 pub const SHOWN: &str = "NOT (source = 'wanikani' AND meanings = '[]'
     AND (kind <> 'component' OR characters = ''))";
 
+/// Kanji that go before everything else.
+const FIRST: &str = "(kind = 'kanji' AND characters IN (SELECT value FROM json_each(?2)))";
 const DUE: &str = "stage BETWEEN 1 AND 8 AND available_at <= ?1";
 
 /// Due items in random order. With a limit, the shakiest (lowest stage) come
 /// first, so a backlog is worked off where it helps most.
-pub fn due(conn: &Connection, now: i64, limit: Option<i64>) -> Result<Vec<Item>> {
+pub fn due(conn: &Connection, now: i64, limit: Option<i64>, first: &[String]) -> Result<Vec<Item>> {
     query(
         conn,
         &format!(
-            "SELECT * FROM (SELECT * FROM item WHERE {DUE} AND {SHOWN} ORDER BY stage, random() LIMIT ?2)
+            "SELECT * FROM (SELECT * FROM item WHERE {DUE} AND {SHOWN}
+                ORDER BY {FIRST} DESC, stage, random() LIMIT ?3)
              ORDER BY random()"
         ),
-        [now, limit.unwrap_or(-1)],
+        params![now, serde_json::to_string(first)?, limit.unwrap_or(-1)],
     )
 }
 
@@ -309,6 +312,15 @@ pub fn trouble(conn: &Connection, limit: i64) -> Result<Vec<Item>> {
              LIMIT ?1"
         ),
         [limit],
+    )
+}
+
+/// How many of these kanji are due.
+pub fn due_first(conn: &Connection, now: i64, first: &[String]) -> Result<i64> {
+    count(
+        conn,
+        &format!("SELECT count(*) FROM item WHERE {DUE} AND {SHOWN} AND {FIRST}"),
+        params![now, serde_json::to_string(first)?],
     )
 }
 
