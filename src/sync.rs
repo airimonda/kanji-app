@@ -628,6 +628,11 @@ pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
             reply["koohii"] = json!(crate::koohii::all(conn)?);
             reply["koohii_version"] = json!(version);
         }
+        let version = crate::scene::version(conn)?;
+        if m.get("scenes").is_some_and(|v| *v != version) {
+            reply["scenes"] = json!(crate::scene::all(conn)?);
+            reply["scene_version"] = json!(version);
+        }
         return Ok((reply.to_string(), false));
     }
     let Some(theirs) = m.remove("state") else {
@@ -649,15 +654,16 @@ pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
     Ok((reply, changed))
 }
 
-/// Ask for speech clips made since the last time, and for other stories than
-/// the ones here.
+/// Ask for speech clips made since the last time, and for other stories and
+/// scenes than the ones here.
 pub fn clips(conn: &Connection) -> Result<String> {
     let from = crate::db::get_meta(conn, "clips_after")?;
     let from: i64 = from.and_then(|v| v.parse().ok()).unwrap_or(0);
     let stories = crate::koohii::version(conn)?;
     Ok(
-        json!({ "v": VERSION, "device": device(conn)?, "clips_after": from, "koohii": stories })
-            .to_string(),
+        json!({ "v": VERSION, "device": device(conn)?, "clips_after": from, "koohii": stories,
+                "scenes": crate::scene::version(conn)? })
+        .to_string(),
     )
 }
 
@@ -676,7 +682,14 @@ pub fn finish(conn: &mut Connection, reply: &str) -> Result<Option<bool>> {
             let version = m["koohii_version"].as_str().context("no story version")?;
             crate::koohii::store(conn, &Vec::deserialize(stories)?, version)?;
         }
-        return Ok(clips.is_empty().then_some(stories.is_some()));
+        let scenes = m.remove("scenes");
+        if let Some(scenes) = &scenes {
+            let version = m["scene_version"].as_str().context("no scene version")?;
+            crate::scene::store(conn, &Vec::deserialize(scenes)?, version)?;
+        }
+        return Ok(clips
+            .is_empty()
+            .then_some(stories.is_some() || scenes.is_some()));
     }
     match m.remove("state") {
         Some(theirs) => {

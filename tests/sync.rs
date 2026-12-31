@@ -1,6 +1,6 @@
 //! Two devices, one talk at a time.
 
-use kanji_app::{db, items, koohii, sync, voice};
+use kanji_app::{db, items, koohii, scene, sync, voice};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -231,7 +231,6 @@ fn stories_reach_the_phone_once_and_can_go_again() {
         author: "ann".into(),
         votes: 3,
         text: "A person by a tree.".into(),
-        pick: true,
     };
     let ask = |p: &mut Pair| {
         let message = sync::clips(&p.phone).unwrap();
@@ -241,9 +240,15 @@ fn stories_reach_the_phone_once_and_can_go_again() {
     assert_eq!(ask(&mut p), Some(false));
     koohii::store(&mut p.mac, std::slice::from_ref(&story), "1").unwrap();
     assert_eq!(ask(&mut p), Some(true));
-    assert_eq!(koohii::of(&p.phone, "休").unwrap(), vec![story]);
+    assert_eq!(koohii::best(&p.phone, "休").unwrap(), Some(story));
     assert_eq!(ask(&mut p), Some(false));
     koohii::store(&mut p.mac, &[], "").unwrap();
     assert_eq!(ask(&mut p), Some(true));
     assert!(koohii::all(&p.phone).unwrap().is_empty());
+
+    let rows = [("休".into(), "A line.".into(), r#"{"put":[]}"#.into())];
+    scene::store(&mut p.mac, &rows, "1").unwrap();
+    assert_eq!(ask(&mut p), Some(true));
+    assert_eq!(scene::all(&p.phone).unwrap(), rows);
+    assert_eq!(ask(&mut p), Some(false));
 }

@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use kanji_app::{components, db, dict, items, koohii, llm, server, voice, wanikani};
+use kanji_app::{components, db, dict, items, koohii, llm, scene, server, voice, wanikani};
 use std::path::PathBuf;
 
 /// Personal kanji and vocabulary reviews.
@@ -75,10 +75,25 @@ enum Cmd {
         /// Rate the mnemonics that exist and write the forced ones again
         #[arg(long)]
         improve: bool,
-        /// With --improve: only kanji, vocab, or compound (words built from their kanji)
+        /// With --improve: only kanji, vocab, compound (words built from their kanji) or sound (other words)
         #[arg(long, default_value = "%")]
         kind: String,
         /// Batches written at the same time
+        #[arg(long, default_value_t = 6)]
+        jobs: usize,
+    },
+    /// Have Claude draw a scene for every kanji that has none for its mnemonic
+    Draw {
+        /// Stop after this many kanji
+        #[arg(long, default_value_t = 100_000)]
+        limit: usize,
+        /// Only these kanji, for example 休明
+        #[arg(long, default_value = "")]
+        only: String,
+        /// Draw them again, also if they have a scene
+        #[arg(long)]
+        again: bool,
+        /// Batches drawn at the same time
         #[arg(long, default_value_t = 6)]
         jobs: usize,
     },
@@ -206,13 +221,23 @@ fn main() -> Result<()> {
                 println!("{rated} rated, {weak} were forced, {better} are better now");
                 return Ok(());
             }
-            let (done, total) = llm::pick_all(&conn, &llm, limit, jobs)?;
-            println!("chose the main story of {done} of {total} kanji");
             let (done, total) = llm::write_all(&conn, &llm, limit, jobs)?;
             println!("wrote {done} of {total}");
             if done < total {
                 bail!("{} items are left; run it again", total - done);
             }
+        }
+        Cmd::Draw {
+            limit,
+            only,
+            again,
+            jobs,
+        } => {
+            let llm = llm::Llm::find().context(
+                "the claude command isn't installed; see https://claude.com/claude-code",
+            )?;
+            let (done, total) = scene::draw(&conn, &llm, limit, jobs, &only, again)?;
+            println!("drew {done} of {total}");
         }
         Cmd::Backup { file } => {
             if file.exists() {

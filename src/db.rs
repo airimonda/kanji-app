@@ -110,11 +110,15 @@ pub fn open(path: &Path) -> Result<Connection> {
             kanji  TEXT NOT NULL,
             author TEXT NOT NULL,
             votes  INTEGER NOT NULL,
-            text   TEXT NOT NULL,
-            -- 1: the main mnemonic of this kanji. Claude's own have no author.
-            pick   INTEGER NOT NULL DEFAULT 0
+            text   TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS koohii_kanji ON koohii(kanji);
+        -- Drawn scenes (src/scene.rs), each for one sentence of a mnemonic.
+        CREATE TABLE IF NOT EXISTS scene (
+            kanji TEXT PRIMARY KEY,
+            looks TEXT NOT NULL,
+            data  TEXT NOT NULL
+        );
         -- Speech made by Kokoro (src/voice.rs): AAC, by text in hiragana.
         CREATE TABLE IF NOT EXISTS clip (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,14 +128,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         DROP TABLE IF EXISTS judged; -- a cache from an earlier version
         "#,
     )?;
-    let picks: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('koohii') WHERE name = 'pick')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !picks {
-        conn.execute_batch("ALTER TABLE koohii ADD COLUMN pick INTEGER NOT NULL DEFAULT 0")?;
-    }
+    // Claude's own stories, from a version that put them here.
+    conn.execute("DELETE FROM koohii WHERE author = ''", [])?;
     crate::sync::prepare(&conn)?;
     Ok(conn)
 }

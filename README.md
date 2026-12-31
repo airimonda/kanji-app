@@ -71,10 +71,9 @@ browser, and can be used from a phone on the same Wi-Fi.
 
 ## Kanji Koohii stories (optional)
 
-A kanji card can show the stories that members of [Kanji Koohii](https://kanji.koohii.com) shared, most liked
-first and with their authors. With `claude` installed, `kanji write` picks the one that fits the parts on the
-card best as the main mnemonic, and writes one if none fits. They are licensed CC BY-NC-SA, so they aren't in this repository or in any build,
-and are for non-commercial use only. `kanji import-koohii FILE` reads a CSV with one kanji per line that ends in
+A kanji card can show the most liked story that members of [Kanji Koohii](https://kanji.koohii.com) shared, with
+its author, in a closed list below the card's own mnemonic. The stories are
+licensed CC BY-NC-SA, so they aren't in this repository or in any build, and are for non-commercial use only. `kanji import-koohii FILE` reads a CSV with one kanji per line that ends in
 stories shaped like `;1) [[author](link)] 9-8-2006(135): text`. All other fields are ignored. The iPhone app
 gets the stories with the next sync. `kanji import-koohii --remove` takes them out again.
 
@@ -89,6 +88,7 @@ gets the stories with the next sync. `kanji import-koohii --remove` takes them o
 | `kanji add-kanji 食飲 --components` | Add kanji and their components |
 | `kanji import-koohii FILE` | Show Kanji Koohii stories on kanji cards |
 | `kanji write` | Have Claude write missing mnemonics and example sentences |
+| `kanji draw` | Have Claude draw a 3-second scene for every kanji mnemonic that has none |
 | `kanji backup FILE` | Copy the database to a new file |
 
 The first time you use `--lan`, macOS may ask whether `kanji` can accept

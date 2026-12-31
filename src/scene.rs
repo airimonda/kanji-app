@@ -1,0 +1,430 @@
+//! A drawn scene per kanji that acts out its mnemonic: Claude puts the part
+//! drawings of `static/art.js` in place and draws what else the sentence
+//! needs. Only plain shapes are let through, so a scene can't run anything.
+
+use crate::items::Item;
+use crate::llm::{self, Llm};
+use crate::{components, db, items};
+use anyhow::{ensure, Context, Result};
+use regex::Regex;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::sync::{mpsc, LazyLock, Mutex};
+use std::time::Duration;
+
+/// Which scenes a device has; empty for none.
+const VERSION: &str = "scene_version";
+const ARTIST: (&str, &str) = ("opus", "low");
+const BATCH: usize = 6;
+
+const SYSTEM: &str = r##"You draw tiny scenes that help a learner remember kanji. Each scene acts out one sentence so clearly that the picture alone gives the meaning.
+
+Canvas: 200 wide, 120 high, y grows downwards, dark blue night background (#1c1a47). Flat friendly style: bold simple shapes, no outlines, no text, no letters, no kanji.
+Colours: gold #ffd566, rose #ffb7c9, cream #fff3d2, light blue #9fd8ff, green #7fd68f, dark green #3f9b4f, brown #b07a4c, violet #c9b8ff, skin #ffd9b8, orange #ff9d3c, red #ff8f7f, grey #a9b2d8, dark #1c1a47.
+
+You get cards {id, kanji, meaning, sentence, parts: [names]}. A drawing of every part exists already; the learner has just seen them side by side. Now they move into your scene:
+put: one entry per part, in the same order: {"x","y","size","turn"}. x and y are its centre, size its width and height (about 40 to 70 for main things; 0 makes it vanish, only if it can't take part), turn in degrees (a person who leans: about 15).
+more: other ready drawings, if they help: {"art","x","y","size","turn"}, art from the list below. At most 3.
+back: what you draw behind them, as SVG; "" if nothing.
+front: what you draw in front, as SVG: what happens in the sentence, and the meaning. It appears last.
+
+Rules:
+- Show the ACTION and the MEANING. Parts touch or act on each other as the sentence says; never just a row of things. The meaning must be the clearest thing.
+- Nothing that isn't in the sentence. No decoration, no stars, no scenery for its own sake.
+- Everything stays inside 6..194 by 6..114. Things that stand share one ground line. Don't cover faces.
+- SVG: only path, circle, ellipse, rect, line, polygon, g, with the attributes d, cx, cy, r, x, y, x1, y1, x2, y2, width, height, rx, ry, points, fill, stroke, stroke-width, stroke-linecap, stroke-linejoin, opacity, transform. Attributes in double quotes. Close every element. At most 14 elements in back and front together.
+- Plan where each thing is before you answer, and check that a body, a hand or a tool really meets what it acts on.
+- Kind and harmless: no blood, no nudity, nothing sexual.
+
+Ready drawings (each fills its square; people stand upright, facing you):
+"##;
+
+const ANSWER: &str = r##"
+
+Answer with JSON only: {"scenes":[{"id":0,"put":[{"x":60,"y":60,"size":60,"turn":0}],"more":[],"back":"","front":"<circle cx=\"9\" cy=\"9\" r=\"4\" fill=\"#ffd566\"/>"}]}"##;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub art: String,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    #[serde(default)]
+    pub turn: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub put: Vec<Place>,
+    #[serde(default)]
+    pub more: Vec<Place>,
+    #[serde(default)]
+    pub back: String,
+    #[serde(default)]
+    pub front: String,
+}
+
+/// A row as it is stored and synced: kanji, sentence, scene.
+pub type Row = (String, String, String);
+
+#[derive(Debug, Clone)]
+struct Card {
+    kanji: String,
+    meaning: String,
+    looks: String,
+    parts: Vec<String>,
+}
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a fixed pattern")
+}
+
+static KEY: LazyLock<Regex> = LazyLock::new(|| regex(r"'?([^\x00-\x7f])'?: "));
+static TAG: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r#"^<(?:/(g|path|circle|ellipse|rect|line|polygon)|(g|path|circle|ellipse|rect|line|polygon)((?: (?:d|cx|cy|r|x|y|x1|y1|x2|y2|width|height|rx|ry|points|fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|opacity|transform)="[A-Za-z0-9#., ()-]*")*) ?(/?))>"#,
+    )
+});
+
+/// Every shape `static/art.js` has a drawing for.
+fn drawings() -> BTreeSet<String> {
+    let file = include_str!("../static/art.js");
+    KEY.captures_iter(file).map(|c| c[1].to_string()).collect()
+}
+
+/// The line with the parts and the sentence, from a stored mnemonic.
+fn card(kanji: &str, mnemonic: &str) -> Option<Card> {
+    let lines: Vec<&str> = mnemonic.lines().collect();
+    let hook = lines.iter().position(|l| l.starts_with("**"))?;
+    let meaning = lines[hook].split("** = **").nth(1).or_else(|| {
+        let at = lines[hook].rfind("= **")?;
+        Some(&lines[hook][at + 4..])
+    })?;
+    let meaning = meaning.trim_end_matches("**").to_string();
+    let (parts, looks) = if hook == 0 {
+        (vec![meaning.clone()], lines.get(1)?.to_string())
+    } else {
+        let names = lines[0].split(" = **").next()?.split(" + ");
+        let names = names.map(|p| p.rsplit_once(" (").map_or(p, |x| x.0).to_string());
+        (names.collect(), lines[1..hook].join(" "))
+    };
+    Some(Card {
+        kanji: kanji.to_string(),
+        meaning,
+        looks,
+        parts,
+    })
+}
+
+/// Only known elements and attributes, all closed.
+fn check_svg(svg: &str) -> Result<usize> {
+    let mut rest = svg.trim();
+    let mut open: Vec<String> = Vec::new();
+    let mut count = 0;
+    while !rest.is_empty() {
+        let tag = TAG.captures(rest);
+        let tag = tag.with_context(|| {
+            let start: String = rest.chars().take(60).collect();
+            format!("not a plain shape: {start}")
+        })?;
+        if let Some(name) = tag.get(1) {
+            ensure!(
+                open.pop().as_deref() == Some(name.as_str()),
+                "a tag isn't closed"
+            );
+        } else {
+            count += 1;
+            if tag[4].is_empty() {
+                open.push(tag[2].to_string());
+            }
+        }
+        rest = rest[tag[0].len()..].trim_start();
+    }
+    ensure!(open.is_empty(), "a tag isn't closed");
+    Ok(count)
+}
+
+fn check(card: &Card, scene: &Scene, known: &BTreeSet<String>) -> Result<()> {
+    ensure!(
+        scene.put.len() == card.parts.len(),
+        "{} places for {} parts",
+        scene.put.len(),
+        card.parts.len()
+    );
+    ensure!(scene.more.len() <= 4, "too many drawings");
+    for p in scene.put.iter().chain(&scene.more) {
+        let inside = (0.0..=200.0).contains(&p.x) && (0.0..=120.0).contains(&p.y);
+        ensure!(inside, "a drawing is outside the canvas");
+        ensure!((0.0..=130.0).contains(&p.size), "a drawing has a bad size");
+    }
+    for p in &scene.more {
+        ensure!(known.contains(&p.art), "no drawing of {}", p.art);
+    }
+    let shapes = check_svg(&scene.back)? + check_svg(&scene.front)?;
+    ensure!(shapes <= 30, "{shapes} shapes are too many");
+    let seen = scene.put.iter().filter(|p| p.size > 0.0).count();
+    ensure!(shapes + seen + scene.more.len() > 0, "nothing to see");
+    Ok(())
+}
+
+/// The scene of a kanji, if it still belongs to its sentence.
+pub fn of(conn: &Connection, kanji: &str, mnemonic: &str) -> Result<Option<Value>> {
+    let Some(card) = card(kanji, mnemonic) else {
+        return Ok(None);
+    };
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT data FROM scene WHERE kanji = ?1 AND looks = ?2",
+            [kanji, &card.looks],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+pub fn version(conn: &Connection) -> Result<String> {
+    Ok(db::get_meta(conn, VERSION)?.unwrap_or_default())
+}
+
+pub fn all(conn: &Connection) -> Result<Vec<Row>> {
+    let mut st = conn.prepare("SELECT kanji, looks, data FROM scene ORDER BY kanji")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Take over the scenes of another device.
+pub fn store(conn: &mut Connection, rows: &[Row], version: &str) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM scene", [])?;
+    for (kanji, looks, data) in rows {
+        save(&tx, kanji, looks, data)?;
+    }
+    db::set_meta(&tx, VERSION, version)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn save(conn: &Connection, kanji: &str, looks: &str, data: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO scene(kanji, looks, data) VALUES (?1, ?2, ?3)",
+        params![kanji, looks, data],
+    )?;
+    Ok(())
+}
+
+/// Kanji with a mnemonic but no scene for it, those in study first.
+fn missing(conn: &Connection, only: &str, again: bool) -> Result<Vec<Card>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT characters, (SELECT s.mnemonic FROM study_text s WHERE s.kind = 'kanji'
+            AND s.characters = item.characters) AS said FROM item
+         WHERE kind = 'kanji' AND said IS NOT NULL AND {}
+         ORDER BY stage = 9, stage = 0, stage, id",
+        items::SHOWN
+    ))?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>("characters")?,
+            r.get::<_, String>("said")?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (kanji, said) = row?;
+        if !only.is_empty() && !only.contains(&kanji) {
+            continue;
+        }
+        if again || of(conn, &kanji, &said)?.is_none() {
+            out.extend(card(&kanji, &said));
+        }
+    }
+    Ok(out)
+}
+
+fn system(conn: &Connection, known: &BTreeSet<String>) -> Result<String> {
+    let mut list = Vec::new();
+    for shape in known {
+        let names = components::names(conn, shape)?;
+        list.push(format!(
+            "{shape} {}",
+            names.first().map_or("", String::as_str)
+        ));
+    }
+    Ok(format!("{SYSTEM}{}{ANSWER}", list.join(", ")))
+}
+
+#[derive(Deserialize)]
+struct Drawn {
+    id: usize,
+    #[serde(flatten)]
+    scene: Scene,
+}
+
+fn ask(llm: &Llm, system: &str, batch: &[Card]) -> Result<Vec<Drawn>> {
+    let cards: Vec<Value> = batch
+        .iter()
+        .enumerate()
+        .map(|(id, c)| {
+            json!({ "id": id, "kanji": c.kanji, "meaning": c.meaning,
+                    "sentence": c.looks, "parts": c.parts })
+        })
+        .collect();
+    let answer = llm.ask(ARTIST, system, &json!(cards), Duration::from_secs(420))?;
+    let list = answer["scenes"].as_array().context("no scenes")?;
+    // One bad scene doesn't spoil the others.
+    let good = list.iter().filter_map(|s| Drawn::deserialize(s).ok());
+    Ok(good.collect())
+}
+
+/// Draw what is missing. `only`: just these kanji. Returns done and wanted.
+pub fn draw(
+    conn: &Connection,
+    llm: &Llm,
+    limit: usize,
+    jobs: usize,
+    only: &str,
+    again: bool,
+) -> Result<(usize, usize)> {
+    let mut todo = missing(conn, only, again)?;
+    todo.truncate(limit);
+    let (total, mut done) = (todo.len(), 0);
+    let known = drawings();
+    let system = system(conn, &known)?;
+    for _ in 0..3 {
+        if todo.is_empty() {
+            break;
+        }
+        let queue = Mutex::new(todo.chunks(BATCH));
+        let mut failed: Vec<Card> = Vec::new();
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|scope| -> Result<()> {
+            for _ in 0..jobs.max(1) {
+                let (tx, queue, system) = (tx.clone(), &queue, &system);
+                scope.spawn(move || loop {
+                    let batch = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+                    let Some(batch) = batch else { break };
+                    if tx.send((batch, ask(llm, system, batch))).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(tx);
+            for (batch, result) in rx {
+                let drawn = result.unwrap_or_else(|e| {
+                    println!("  batch failed: {e:#}");
+                    Vec::new()
+                });
+                for (id, card) in batch.iter().enumerate() {
+                    let scene = drawn.iter().find(|d| d.id == id).map(|d| &d.scene);
+                    let fine = scene
+                        .context("no scene")
+                        .and_then(|s| check(card, s, &known).map(|()| s));
+                    match fine {
+                        Ok(scene) => {
+                            let data = serde_json::to_string(scene)?;
+                            save(conn, &card.kanji, &card.looks, &data)?;
+                            done += 1;
+                        }
+                        Err(e) => {
+                            println!("  again: {} ({e:#})", card.kanji);
+                            failed.push(card.clone());
+                        }
+                    }
+                }
+                println!("{done} of {total}");
+            }
+            Ok(())
+        })?;
+        todo = failed;
+    }
+    if done > 0 {
+        db::set_meta(conn, VERSION, &db::now().to_string())?;
+    }
+    Ok((done, total))
+}
+
+/// For a kanji, or a word of one kanji.
+pub fn for_item(conn: &Connection, item: &Item, kanji_text: Option<&str>) -> Result<Option<Value>> {
+    if item.kind == "kanji" {
+        return match llm::text(conn, item)? {
+            Some(t) => of(conn, &item.characters, &t.mnemonic),
+            None => Ok(None),
+        };
+    }
+    match (items::kanji_in(&item.characters).as_slice(), kanji_text) {
+        ([k], Some(text)) => of(conn, k, text),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REST: &str = "person (亻) + tree (木) = **rest**\nA person leans on a tree.\n**cucumber** (きゅう) = **rest**\nTwo slices.";
+
+    #[test]
+    fn reads_the_mnemonic() {
+        let c = card("休", REST).unwrap();
+        assert_eq!(c.parts, ["person", "tree"]);
+        assert_eq!(
+            (c.meaning.as_str(), c.looks.as_str()),
+            ("rest", "A person leans on a tree.")
+        );
+        let c = card("木", "**moku** (もく) = **tree**\nA tree.\nStory.").unwrap();
+        assert_eq!((c.parts, c.looks), (vec!["tree".into()], "A tree.".into()));
+    }
+
+    #[test]
+    fn only_plain_shapes_pass() {
+        assert_eq!(check_svg("").unwrap(), 0);
+        let good = r##"<g transform="rotate(5 1 2)"><circle cx="1" cy="2" r="3" fill="#fff"/></g><path d="M1-2Q3 4 5 6"></path>"##;
+        assert_eq!(check_svg(good).unwrap(), 3);
+        for bad in [
+            "<script>alert(1)</script>",
+            r#"<circle onload="x()" r="1"/>"#,
+            r#"<path d="M0 0" fill="url(http://a.b/c)"/>"#,
+            r#"<image href="x"/>"#,
+            r#"<g><circle r="1"/>"#,
+            "words",
+        ] {
+            assert!(check_svg(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_scene_belongs_to_its_sentence() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let known = drawings();
+        assert!(known.contains("木") && known.contains("亻"));
+        let at = |x| Place {
+            art: String::new(),
+            x,
+            y: 60.0,
+            size: 50.0,
+            turn: 0.0,
+        };
+        let mut scene = Scene {
+            put: vec![at(80.0), at(110.0)],
+            more: Vec::new(),
+            back: String::new(),
+            front: String::new(),
+        };
+        let c = card("休", REST).unwrap();
+        check(&c, &scene, &known).unwrap();
+        save(
+            &conn,
+            "休",
+            &c.looks,
+            &serde_json::to_string(&scene).unwrap(),
+        )
+        .unwrap();
+        assert!(of(&conn, "休", REST).unwrap().is_some());
+        let other = REST.replace("leans on", "sleeps under");
+        assert!(of(&conn, "休", &other).unwrap().is_none());
+        scene.put.pop();
+        assert!(check(&c, &scene, &known).is_err());
+    }
+}

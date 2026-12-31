@@ -410,6 +410,26 @@ rt { font-size: .32em; }
 .part b { font-size: 1.9rem; font-weight: 400; }
 .part b.long { font-size: 1.3rem; }
 .plus { color: var(--muted); font-size: 1.4rem; }
+/* A mnemonic as a short scene: 3 seconds. Without .play it shows the end. */
+.scene { display: block; width: 100%; max-width: 420px; margin: 0 0 12px; padding: 12px 10px; border: 0; border-radius: 18px; box-shadow: none; background: var(--panel); color: var(--ink); font: inherit; text-align: center; cursor: pointer; }
+.scene svg { display: block; width: 100%; font-family: var(--jp); font-weight: 600; }
+.sc-line { display: block; margin-top: 6px; font-size: 1.05rem; font-weight: 700; }
+.sc-line strong { color: var(--gold); font-size: 1.25rem; }
+.sc-line .muted { font-weight: 400; }
+.sc-down { transform: translate(0, 62px); }
+.sc-move { transform: translate(var(--x1), var(--y1)) rotate(var(--a1)) scale(var(--s1)); }
+.sc-tile { opacity: 0; transform: translate(100px, 0); }
+.play .sc-pop { animation: sc-pop .3s var(--d) cubic-bezier(.3, 1.6, .6, 1) backwards; }
+.play .sc-move { animation: sc-move .4s 1.35s ease-in-out backwards; }
+.play .sc-tile { animation: sc-tile .3s 1.35s ease-in both; }
+.play .sc-whole { transform-origin: 100px 31px; animation: sc-pop .3s 1.62s cubic-bezier(.3, 1.6, .6, 1) backwards; }
+.play .sc-late { animation: sc-fade .25s 1.6s backwards; }
+.play .sc-last { transform-origin: 100px 122px; animation: sc-pop .35s 1.95s cubic-bezier(.3, 1.5, .6, 1) backwards; }
+.play .sc-word { animation: sc-fade .2s var(--d, 2.2s) backwards; }
+@keyframes sc-pop { from { opacity: 0; transform: scale(.2); } }
+@keyframes sc-fade { from { opacity: 0; } }
+@keyframes sc-move { from { transform: translate(var(--x0), var(--y0)) rotate(0deg) scale(var(--s0)); } }
+@keyframes sc-tile { from { opacity: 1; transform: translate(var(--x0), 0); } 99% { opacity: 1; } to { opacity: 0; transform: translate(100px, 0); } }
 .folds { margin-top: 26px; border-top: 1px solid var(--line); }
 .folds .more { margin: 0; border-bottom: 1px solid var(--line); }
 .folds .more[open] { padding-bottom: 14px; }

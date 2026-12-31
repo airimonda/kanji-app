@@ -54,6 +54,7 @@ Imported words and kanji without a dictionary meaning are left out of study (`SH
 | `export/export_wanikani.py` | Python stdlib exporter for WaniKani progress. |
 | `src/llm.rs` | Runs the owner's `claude` command to write mnemonics and sentences. |
 | `src/koohii.rs` | Kanji Koohii stories: import, lookup; synced one way, with the clips. |
+| `src/scene.rs`, `static/art.js` | Drawn scenes for kanji mnemonics: asking Claude, checking, storing; the part drawings. |
 | `src/anchors.rs` | One fixed picture word per on'yomi, for mnemonics. |
 | `src/voice.rs`, `voice/` | Speech clips by Kokoro: what is missing, storing, sending; the Python part. |
 | `src/meaning.rs` | Checks typed meanings, generously and offline. |
@@ -154,13 +155,17 @@ Don't commit these files. Add them to `.gitignore`.
   `person (亻) + tree (木) = **rest**`, a sentence in which the parts turn into the meaning, and then
   the sound hook. Code checks that the parts are in the kanji, cover all of it and have the same names
   as the component cards (`pieces`, `check_parts`). KRADFILE's stand-ins (化 for 亻) are replaced in `dict.rs`.
-- The main mnemonic is a story in which the parts turn into the meaning, always shown first ("See it");
-  the sound hook comes second ("Hear it"). For a kanji, Claude picks a usable Kanji Koohii story and writes
-  its own only if there is none (`PICKER`, `pick_all`; `koohii.pick`, own ones have no author). The owner
-  wants Koohii stories wherever one is usable, so don't make the picker strict. A word of one kanji shows the
-  story of that kanji. A word of several kanji must be built from them (`unbuilt`); if its reading can't be
-  divided (大人), it gets the pieces and a sound hook. Words in kana have only the sound.
-- "Write a new mnemonic" on a kanji also takes another main story.
+- The main mnemonic is ours: the parts and one line in which they turn into the meaning ("See it"), then the
+  sound hook ("Hear it"). Only the most liked Kanji Koohii story is shown, in a closed drop-down: as main
+  mnemonic or as a list they were too much (owner, 2026-12-31). Both lines are short and hold nothing striking
+  except the parts, the sound thing and the meaning (`focus`). A word of one kanji shows that kanji's parts and
+  line. A word of several kanji must be built from them (`unbuilt`); if its reading can't be divided (大人), it
+  gets the pieces and a sound hook. Words in kana have only the sound.
+- "See it" is a 3-second drawn scene (`scene` in app.js): the parts appear, become the kanji and act out the
+  line. `static/art.js` has one drawing per part; Claude places them and draws the rest (`src/scene.rs`,
+  `kanji draw`, table `scene`). Code lets only plain shapes through. A scene belongs to one sentence, so new
+  text gets a new scene. Scenes sync like the Koohii stories, with a version in `meta`.
+- KRADFILE's components overlap, so parts are also right when their strokes add up (`check_parts`).
 - `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
   `--kind compound` does only words built from their kanji. Their stories hold nothing striking except the
   pieces and the meaning: the owner was confused by scissors in a story for 言い方 (`focus` in `JUDGE`).

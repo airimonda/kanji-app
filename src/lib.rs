@@ -13,6 +13,7 @@ pub mod kana;
 pub mod koohii;
 pub mod llm;
 pub mod meaning;
+pub mod scene;
 pub mod server;
 pub mod srs;
 pub mod sync;

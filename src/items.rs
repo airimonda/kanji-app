@@ -3,7 +3,7 @@
 use crate::components;
 use crate::dict::{self, Entry};
 use crate::kana::{align_ruby, has_kanji, is_all_kana, is_kanji, norm_reading, RubyPart};
-use crate::{koohii, llm, srs};
+use crate::{koohii, llm, scene, srs};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -115,9 +115,12 @@ pub struct ItemView {
     pub kun: Vec<String>,
     /// Mnemonic and example sentence written by Claude.
     pub written: Option<llm::StudyText>,
-    /// Stories for a kanji, the main one first (src/koohii.rs). A word of one
-    /// kanji has the main story of that kanji.
-    pub stories: Vec<koohii::Story>,
+    /// Mnemonic of the kanji in a word of one kanji.
+    pub kanji_mnemonic: Option<String>,
+    /// The most liked Kanji Koohii story of a kanji.
+    pub koohii: Option<koohii::Story>,
+    /// Its drawn scene, also in a word of one kanji.
+    pub scene: Option<serde_json::Value>,
 }
 
 /// Furigana for a word, or an empty list if it needs none or doesn't align.
@@ -179,15 +182,19 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
             });
         }
     }
-    let stories = if item.kind == "kanji" {
-        koohii::of(conn, &item.characters)?
-    } else if let ("vocab", [k]) = (item.kind.as_str(), kanji.as_slice()) {
-        let mut main = koohii::of(conn, &k.characters)?;
-        main.truncate(1);
-        main
-    } else {
-        Vec::new()
+    let kanji_mnemonic = match (item.kind.as_str(), kanji.as_slice()) {
+        ("vocab", [k]) => match find(conn, "kanji", &k.characters, "")? {
+            Some(k) => llm::text(conn, &k)?.map(|t| t.mnemonic),
+            None => None,
+        },
+        _ => None,
     };
+    let koohii = if item.kind == "kanji" {
+        koohii::best(conn, &item.characters)?
+    } else {
+        None
+    };
+    let scene = scene::for_item(conn, &item, kanji_mnemonic.as_deref())?;
     let ruby = if item.kind == "vocab" {
         ruby(&item.characters, &item.reading)
     } else {
@@ -203,7 +210,9 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         on,
         kun,
         written: llm::text(conn, &item)?,
-        stories,
+        kanji_mnemonic,
+        koohii,
+        scene,
         item,
     })
 }

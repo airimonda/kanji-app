@@ -430,11 +430,69 @@
     return { sound, reading, meaning, parts: parts.map((x) => ({ name: x[1], shape: x[2] })), looks: lines.slice(1, at).join(' '), story: after.join(' ') };
   }
 
-  // Stories by Kanji Koohii members, each with its author (their licence asks for that).
-  // Claude's own have no author.
-  function storyList(stories) {
-    const bold = (text) => text.split('**').map((part, i) => (i % 2 ? h('strong', null, part) : part));
-    return stories.map((s) => h('div', { class: 'story' }, h('p', null, bold(s.text)), s.author ? h('p', { class: 'muted small' }, `${s.author}, Kanji Koohii`) : null));
+  // One story by a Kanji Koohii member, with its author (the licence asks for
+  // that). Closed, so it never crowds the card.
+  function koohiiFold(item) {
+    const s = item.koohii;
+    if (!s) return null;
+    const text = s.text.split('**').map((part, i) => (i % 2 ? h('strong', null, part) : part));
+    return h('details', { class: 'more' }, h('summary', null, 'Top Kanji Koohii story'), h('div', { class: 'story' }, h('p', null, text), h('p', { class: 'muted small' }, `${s.author}, Kanji Koohii`)));
+  }
+
+  // The mnemonic as three seconds of drawing: the parts appear, become the
+  // kanji, and act out the sentence. Plays when it comes into view; tap to
+  // play it again. `drawn` comes from src/scene.rs, which checks its shapes.
+  function scene(kanji, parts, meaning, drawn) {
+    const draw = (inner) => {
+      const doc = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`, 'image/svg+xml');
+      return doc.querySelector('parsererror') ? [] : [...doc.documentElement.childNodes].map((n) => document.importNode(n, true));
+    };
+    const g = (name, inner, vars = {}) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      el.setAttribute('class', name);
+      for (const [k, x] of Object.entries(vars)) el.style.setProperty(`--${k}`, x);
+      el.append(...(typeof inner === 'string' ? draw(inner) : inner));
+      return el;
+    };
+    const n = parts.length;
+    const step = Math.min(0.4, 1 / n);
+    const width = 200 / n;
+    const tile = Math.min(46, width - 6);
+    const text = (x, size, shape) => `<text x="${x}" y="${31 + size * 0.36}" font-size="${size}" text-anchor="middle" fill="#1c1a47">${shape}</text>`;
+    const put = drawn ? drawn.put : parts.map((_, i) => ({ x: 100 + (i - (n - 1) / 2) * Math.min(46, 170 / n), y: 60, size: Math.min(64, 190 / n), turn: 0 }));
+    const move = (p, i, art) => {
+      const from = Math.min(56, width - 6);
+      const vars = { x0: `${width * (i + 0.5)}px`, y0: '122px', s0: from / 100, x1: `${p.x}px`, y1: `${p.y + 62}px`, s1: p.size / 100, a1: `${p.turn || 0}deg`, d: `${i * step}s` };
+      return g('sc-move', [g('sc-pop', `<g transform="translate(-50 -50)">${art}</g>`, vars)], vars);
+    };
+    const place = (p) => `<g transform="translate(${p.x} ${p.y}) rotate(${p.turn || 0}) scale(${p.size / 100}) translate(-50 -50)">${Art.art(p.art)}</g>`;
+    const stage = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    stage.setAttribute('viewBox', '0 0 200 182');
+    stage.setAttribute('aria-hidden', 'true');
+    stage.append(
+      g('sc-late', drawn ? [g('sc-down', drawn.back)] : []),
+      ...parts.map((p, i) => move(put[i], i, Art.art(p.shape, p.name))),
+      g('sc-late sc-last', drawn ? [g('sc-down', (drawn.more || []).map(place).join('') + drawn.front)] : []),
+      ...parts.map((p, i) => g('sc-tile', [g('sc-pop', `<rect x="${-tile / 2}" y="${31 - tile / 2}" width="${tile}" height="${tile}" rx="${tile / 6}" fill="#fff3d2"/>${text(0, tile * 0.72, p.shape)}`, { d: `${i * step}s` })], { x0: `${width * (i + 0.5)}px` })),
+      g('sc-whole', `<rect x="72" y="3" width="56" height="56" rx="9" fill="#fff3d2"/>${text(100, 41, kanji)}`),
+    );
+    const words = n > 1 || parts[0].shape !== kanji ? parts.map((p, i) => {
+      const el = h('span', { class: 'sc-word' }, i ? h('span', { class: 'plus' }, ' + ') : null, `${p.name} `, h('span', { class: 'muted', lang: 'ja' }, p.shape));
+      el.style.setProperty('--d', `${i * step}s`);
+      return el;
+    }) : [];
+    const button = h('button', { type: 'button', class: 'scene', title: 'Play again' }, stage, h('span', { class: 'sc-line' }, words, h('span', { class: 'sc-word sc-mean' }, words.length ? ' = ' : '', h('strong', null, meaning))));
+    button.addEventListener('click', () => {
+      button.classList.remove('play');
+      void button.offsetWidth; // starts the animation over
+      button.classList.add('play');
+    });
+    new IntersectionObserver((seen, watch) => {
+      if (!seen.some((x) => x.isIntersecting)) return;
+      watch.disconnect();
+      button.classList.add('play');
+    }, { threshold: 0.4 }).observe(button);
+    return button;
   }
 
   // A kanji in the order it is remembered: what it means, how its parts make
@@ -445,27 +503,22 @@
     const others = (item.meanings || []).filter((x) => x.toLowerCase() !== steps.meaning.toLowerCase());
     const step = (name, ...content) => h('section', null, h('h2', null, name), content);
     const fold = (name, content) => (content ? h('details', { class: 'more' }, h('summary', null, name), content) : null);
-    const [story, ...stories] = item.stories || [];
-    const parts = steps.parts.map((p, i) => [
-      i ? h('span', { class: 'plus' }, '+') : null,
-      h('span', { class: 'part' }, h('b', { lang: 'ja' }, p.shape), p.name),
-    ]);
     return h(
       'div',
       { class: 'study' },
       h('p', { class: 'means' }, steps.meaning),
       others.length ? h('p', { class: 'muted' }, `also ${enList(others)}`) : null,
-      step('See it', parts.length ? h('div', { class: 'build' }, parts) : null, story ? storyList([story]) : h('p', null, steps.looks)),
+      step('See it', scene(item.characters, steps.parts.length ? steps.parts : [{ name: steps.meaning, shape: item.characters }], steps.meaning, item.scene), h('p', null, steps.looks)),
       step('Hear it', h('div', { class: 'build' }, readingGuide([steps.reading]), h('span', null, 'sounds like ', h('strong', null, steps.sound))), h('p', null, steps.story)),
       h(
         'div',
         { class: 'folds' },
-        fold('More stories', story ? [storyList(stories), h('p', null, steps.looks)] : null),
         fold('All readings', facts(readingRows(item))),
         fold('Example sentences', exampleList(item.written.sentences)),
         fold('Your words with it', partList(item.words)),
         // The parts above already say this.
-        parts.length ? null : fold('Components', partList(item.components)),
+        steps.parts.length ? null : fold('Components', partList(item.components)),
+        koohiiFold(item),
       ),
       item.context ? facts([['Context', h('span', { lang: 'ja' }, item.context)]]) : null,
     );
@@ -488,9 +541,11 @@
       parts = parts.map((x) => ({ name: x[1], shape: x[2] }));
       picture = h('p', null, lines[1]);
     } else {
-      if (item.kanji.length !== 1 || !item.stories.length) return null;
-      parts = [{ name: item.kanji[0].meanings[0] || '', shape: item.kanji[0].characters }];
-      picture = storyList(item.stories);
+      // The kanji's own parts and picture.
+      const steps = item.kanji.length === 1 && item.kanji_mnemonic ? kanjiSteps(item.kanji_mnemonic) : null;
+      if (!steps) return null;
+      parts = steps.parts.length ? steps.parts : [{ name: item.kanji[0].meanings[0] || '', shape: item.kanji[0].characters }];
+      picture = [scene(item.kanji[0].characters, parts, steps.meaning, item.scene), h('p', null, steps.looks)];
     }
     const others = (item.meanings || []).filter((x) => x.toLowerCase() !== meaning.toLowerCase());
     const step = (name, ...content) => h('section', null, h('h2', null, name), content);
@@ -505,7 +560,7 @@
       { class: 'study' },
       h('p', { class: 'means' }, meaning),
       others.length ? h('p', { class: 'muted' }, `also ${enList(others)}`) : null,
-      step('See it', h('div', { class: 'build' }, chips), picture),
+      step('See it', built ? h('div', { class: 'build' }, chips) : null, picture),
       step('Hear it', h('div', { class: 'build' }, readingGuide(item.readings), hook ? h('span', null, 'sounds like ', h('strong', null, hook[1])) : null), story ? h('p', null, story) : null),
       h(
         'div',
@@ -525,16 +580,15 @@
   function itemFacts(item) {
     const study = studyOf(item);
     if (study) return study;
-    return facts([
+    return h('div', null, facts([
       ['Meanings', enList(item.meanings)],
       ...readingRows(item),
-      ['Stories', (item.stories || []).length ? storyList(item.stories) : null],
       ...writtenRows(item),
       ['Components', partList(item.components)],
       ['Kanji', partList(item.kanji)],
       ['Your words with it', partList(item.words)],
       ['Context', item.context ? h('span', { lang: 'ja' }, item.context) : null],
-    ]);
+    ]), koohiiFold(item));
   }
 
   // ------------------------------------------------------------ sound and cheer
@@ -1859,7 +1913,7 @@
         asked[item.id].then(
           (full) => {
             item.written = full.written;
-            item.stories = full.stories;
+            item.scene = full.scene;
             written.replaceChildren(itemFacts(item));
           },
           (error) => (note.textContent = `No mnemonic yet: ${error.message}`),
@@ -2157,7 +2211,6 @@
           ? []
           : [
               ...readingRows(item),
-              ['Stories', (item.stories || []).length ? storyList(item.stories) : null],
               ...writtenRows(item),
               ['Components', partList(item.components)],
               ['Kanji', partList(item.kanji)],
