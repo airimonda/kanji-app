@@ -69,6 +69,14 @@ browser, and can be used from a phone on the same Wi-Fi.
    Importing again is safe: it makes no duplicates, and items you have already
    reviewed in this app keep their progress here.
 
+## Kanji Koohii stories (optional)
+
+A kanji card can show the stories that members of [Kanji Koohii](https://kanji.koohii.com) shared, most liked
+first and with their authors. They are licensed CC BY-NC-SA, so they aren't in this repository or in any build,
+and are for non-commercial use only. `kanji import-koohii FILE` reads a CSV with one kanji per line that ends in
+stories shaped like `;1) [[author](link)] 9-8-2006(135): text`. All other fields are ignored. The iPhone app
+gets the stories with the next sync. `kanji import-koohii --remove` takes them out again.
+
 ## Use
 
 | Command | What it does |
@@ -78,6 +86,7 @@ browser, and can be used from a phone on the same Wi-Fi.
 | `kanji serve --lan --new-key` | New key, signs out every device |
 | `kanji add 食べる` | Add a word to lessons |
 | `kanji add-kanji 食飲 --components` | Add kanji and their components |
+| `kanji import-koohii FILE` | Show Kanji Koohii stories on kanji cards |
 | `kanji write` | Have Claude write missing mnemonics and example sentences |
 | `kanji backup FILE` | Copy the database to a new file |
 

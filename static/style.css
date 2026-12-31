@@ -384,6 +384,10 @@ rt { font-size: .32em; }
 .mnemonic strong { color: var(--rose); }
 .mnemonic .hook { font-size: 1.2rem; }
 
+.story + .story, .story + p { margin-top: 14px; }
+.story p { margin: 0; }
+.story strong { color: var(--rose); }
+
 /* A kanji: meaning, parts, sound, and the rest folded away */
 .study { margin: 18px 0; text-align: left; }
 .study p { margin: 0; }

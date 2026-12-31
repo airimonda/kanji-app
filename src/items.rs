@@ -3,7 +3,7 @@
 use crate::components;
 use crate::dict::{self, Entry};
 use crate::kana::{align_ruby, has_kanji, is_all_kana, is_kanji, norm_reading, RubyPart};
-use crate::{llm, srs};
+use crate::{koohii, llm, srs};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,8 @@ pub struct ItemView {
     pub kun: Vec<String>,
     /// Mnemonic and example sentence written by Claude.
     pub written: Option<llm::StudyText>,
+    /// Kanji Koohii stories for a kanji, most liked first.
+    pub stories: Vec<koohii::Story>,
 }
 
 /// Furigana for a word, or an empty list if it needs none or doesn't align.
@@ -176,6 +178,11 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
             });
         }
     }
+    let stories = if item.kind == "kanji" {
+        koohii::of(conn, &item.characters)?
+    } else {
+        Vec::new()
+    };
     let ruby = if item.kind == "vocab" {
         ruby(&item.characters, &item.reading)
     } else {
@@ -191,6 +198,7 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         on,
         kun,
         written: llm::text(conn, &item)?,
+        stories,
         item,
     })
 }

@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use kanji_app::{components, db, dict, items, llm, server, voice, wanikani};
+use kanji_app::{components, db, dict, items, koohii, llm, server, voice, wanikani};
 use std::path::PathBuf;
 
 /// Personal kanji and vocabulary reviews.
@@ -30,6 +30,14 @@ enum Cmd {
     },
     /// Import the folder made by export/export_wanikani.py
     ImportWanikani { folder: PathBuf },
+    /// Import Kanji Koohii stories from a CSV file (see README)
+    ImportKoohii {
+        #[arg(required_unless_present = "remove")]
+        file: Option<PathBuf>,
+        /// Take all stories out again
+        #[arg(long, conflicts_with = "file")]
+        remove: bool,
+    },
     /// Add a word from JMdict to your lessons
     Add {
         word: String,
@@ -122,6 +130,16 @@ fn main() -> Result<()> {
         Cmd::ImportWanikani { folder } => {
             println!("{}", wanikani::import(&mut conn, &folder, db::now())?)
         }
+        Cmd::ImportKoohii { file, .. } => match file {
+            Some(file) => {
+                let (stories, kanji) = koohii::import(&mut conn, &file)?;
+                println!("{stories} stories for {kanji} kanji");
+            }
+            None => {
+                koohii::store(&mut conn, &[], "")?;
+                println!("removed");
+            }
+        },
         Cmd::Add {
             word,
             reading,

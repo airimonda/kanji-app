@@ -430,6 +430,12 @@
     return { sound, reading, meaning, parts: parts.map((x) => ({ name: x[1], shape: x[2] })), looks: lines.slice(1, at).join(' '), story: after.join(' ') };
   }
 
+  // Stories by Kanji Koohii members, each with its author (their licence asks for that).
+  function storyList(stories) {
+    const bold = (text) => text.split('**').map((part, i) => (i % 2 ? h('strong', null, part) : part));
+    return stories.map((s) => h('div', { class: 'story' }, h('p', null, bold(s.text)), h('p', { class: 'muted small' }, `${s.author}, Kanji Koohii`)));
+  }
+
   // A kanji in the order it is remembered: what it means, how its parts make
   // that, how it sounds. Everything to look up is folded away below.
   function kanjiStudy(item) {
@@ -438,6 +444,7 @@
     const others = (item.meanings || []).filter((x) => x.toLowerCase() !== steps.meaning.toLowerCase());
     const step = (name, ...content) => h('section', null, h('h2', null, name), content);
     const fold = (name, content) => (content ? h('details', { class: 'more' }, h('summary', null, name), content) : null);
+    const [story, ...stories] = item.stories || [];
     const parts = steps.parts.map((p, i) => [
       i ? h('span', { class: 'plus' }, '+') : null,
       h('span', { class: 'part' }, h('b', { lang: 'ja' }, p.shape), p.name),
@@ -447,11 +454,12 @@
       { class: 'study' },
       h('p', { class: 'means' }, steps.meaning),
       others.length ? h('p', { class: 'muted' }, `also ${enList(others)}`) : null,
-      step('See it', parts.length ? h('div', { class: 'build' }, parts) : null, h('p', null, steps.looks)),
+      step('See it', parts.length ? h('div', { class: 'build' }, parts) : null, story ? storyList([story]) : h('p', null, steps.looks)),
       step('Hear it', h('div', { class: 'build' }, readingGuide([steps.reading]), h('span', null, 'sounds like ', h('strong', null, steps.sound))), h('p', null, steps.story)),
       h(
         'div',
         { class: 'folds' },
+        fold('More stories', story ? [storyList(stories), h('p', null, steps.looks)] : null),
         fold('All readings', facts(readingRows(item))),
         fold('Example sentences', exampleList(item.written.sentences)),
         fold('Your words with it', partList(item.words)),
@@ -471,6 +479,7 @@
     return facts([
       ['Meanings', enList(item.meanings)],
       ...readingRows(item),
+      ['Stories', (item.stories || []).length ? storyList(item.stories) : null],
       ...writtenRows(item),
       ['Components', partList(item.components)],
       ['Kanji', partList(item.kanji)],
@@ -2025,6 +2034,7 @@
           ? []
           : [
               ...readingRows(item),
+              ['Stories', (item.stories || []).length ? storyList(item.stories) : null],
               ...writtenRows(item),
               ['Components', partList(item.components)],
               ['Kanji', partList(item.kanji)],

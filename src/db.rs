@@ -104,6 +104,15 @@ pub fn open(path: &Path) -> Result<Connection> {
             english    TEXT NOT NULL, -- one line per sentence
             PRIMARY KEY (kind, characters, reading)
         );
+        -- Stories by members of Kanji Koohii (src/koohii.rs), CC BY-NC-SA.
+        CREATE TABLE IF NOT EXISTS koohii (
+            id     INTEGER PRIMARY KEY,
+            kanji  TEXT NOT NULL,
+            author TEXT NOT NULL,
+            votes  INTEGER NOT NULL,
+            text   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS koohii_kanji ON koohii(kanji);
         -- Speech made by Kokoro (src/voice.rs): AAC, by text in hiragana.
         CREATE TABLE IF NOT EXISTS clip (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,

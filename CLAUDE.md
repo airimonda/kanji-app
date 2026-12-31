@@ -20,6 +20,9 @@ studying for JLPT N3, and vocabulary is my weak spot.
   `src/components.rs`, never from WaniKani. Mnemonics and example sentences are written by Claude
   (`src/llm.rs`, table `study_text`) with a prompt that forbids copying any course; my own
   mnemonics, notes and synonyms are typed in the app and are never overwritten.
+- Exception, asked for by the owner (2026-12-31): Kanji Koohii member stories (`src/koohii.rs`, table
+  `koohii`), CC BY-NC-SA. Always show the author. Never commit them or put them in the APK or seed. Never
+  import the Heisig book text that such files also hold.
 - Credit EDRDG in the README and the app footer: "This app uses the JMdict,
   KANJIDIC2 and KRADFILE dictionary files. These files are the property of the
   Electronic Dictionary Research and Development Group, and are used in
@@ -50,6 +53,7 @@ Imported words and kanji without a dictionary meaning are left out of study (`SH
 | --- | --- |
 | `export/export_wanikani.py` | Python stdlib exporter for WaniKani progress. |
 | `src/llm.rs` | Runs the owner's `claude` command to write mnemonics and sentences. |
+| `src/koohii.rs` | Kanji Koohii stories: import, lookup; synced one way, with the clips. |
 | `src/anchors.rs` | One fixed picture word per on'yomi, for mnemonics. |
 | `src/voice.rs`, `voice/` | Speech clips by Kokoro: what is missing, storing, sending; the Python part. |
 | `src/meaning.rs` | Checks typed meanings, generously and offline. |

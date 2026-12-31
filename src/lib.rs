@@ -10,6 +10,7 @@ pub mod ffi;
 pub mod game;
 pub mod items;
 pub mod kana;
+pub mod koohii;
 pub mod llm;
 pub mod meaning;
 pub mod server;

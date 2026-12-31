@@ -620,7 +620,14 @@ pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
     let peer = m["device"].as_str().context("no device name")?.to_string();
     if let Some(from) = m.get("clips_after").and_then(|v| v.as_i64()) {
         let (clips, last) = crate::voice::export(conn, from)?;
-        let reply = json!({ "v": VERSION, "device": device(conn)?, "clips": clips, "last": last });
+        let mut reply =
+            json!({ "v": VERSION, "device": device(conn)?, "clips": clips, "last": last });
+        // Kanji Koohii stories go the same way as clips, only when they differ.
+        let version = crate::koohii::version(conn)?;
+        if m.get("koohii").is_some_and(|v| *v != version) {
+            reply["koohii"] = json!(crate::koohii::all(conn)?);
+            reply["koohii_version"] = json!(version);
+        }
         return Ok((reply.to_string(), false));
     }
     let Some(theirs) = m.remove("state") else {
@@ -642,11 +649,16 @@ pub fn answer(conn: &mut Connection, message: &str) -> Result<(String, bool)> {
     Ok((reply, changed))
 }
 
-/// Ask for speech clips made since the last time.
+/// Ask for speech clips made since the last time, and for other stories than
+/// the ones here.
 pub fn clips(conn: &Connection) -> Result<String> {
     let from = crate::db::get_meta(conn, "clips_after")?;
     let from: i64 = from.and_then(|v| v.parse().ok()).unwrap_or(0);
-    Ok(json!({ "v": VERSION, "device": device(conn)?, "clips_after": from }).to_string())
+    let stories = crate::koohii::version(conn)?;
+    Ok(
+        json!({ "v": VERSION, "device": device(conn)?, "clips_after": from, "koohii": stories })
+            .to_string(),
+    )
 }
 
 /// Read a reply: None if there is more to ask for, else whether anything
@@ -659,7 +671,12 @@ pub fn finish(conn: &mut Connection, reply: &str) -> Result<Option<bool>> {
         if let Some(last) = m["last"].as_i64() {
             crate::db::set_meta(conn, "clips_after", &last.to_string())?;
         }
-        return Ok(clips.is_empty().then_some(false));
+        let stories = m.remove("koohii");
+        if let Some(stories) = &stories {
+            let version = m["koohii_version"].as_str().context("no story version")?;
+            crate::koohii::store(conn, &Vec::deserialize(stories)?, version)?;
+        }
+        return Ok(clips.is_empty().then_some(stories.is_some()));
     }
     match m.remove("state") {
         Some(theirs) => {
