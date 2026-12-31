@@ -46,7 +46,22 @@ static ITALIC: LazyLock<Regex> = LazyLock::new(|| regex(r"\b_|_\b|_"));
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| regex(r"\\([^\w\s])"));
 static PLURAL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)(\w)\*\* (s|ed|ing|'s|th)\b"));
 static BRACKET: LazyLock<Regex> = LazyLock::new(|| regex(r"\( ?([^()]*?) ?\)"));
+/// Smoking, but not smoke signals, burning tires or a smoking gun.
+static SMOKING: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(cigar\w*|cigs?|ciggies?|tobacco\w*|nicotine|ash-?trays?|smokers?|smokes|smoked|smokin'?|bongs?|yosi|sigarilyo)\b",
+        r"|\b(to|or|you|only|won't|lets|let's|bureaucrats|up and|drink/|eat/drink/)\W*smoke\b",
+        r"|\bsmoking\W+(pot|weed|hemp|lots|some|out of|his|her|reed|sedge|crystal|flowers|them|tree|leaves|cig\w*)\b",
+        r"|\bsmoke\W+(pot|weed|hemp)\b",
+        r"|\b(no|started|start|quit|stop|like|leaf\W*) ?smoking\b",
+    ))
+});
 static BEFORE_MARK: LazyLock<Regex> = LazyLock::new(|| regex(r"\s+([,.!?:;])(\s|$)"));
+
+/// The owner doesn't want stories about smoking.
+pub fn about_smoking(text: &str) -> bool {
+    SMOKING.is_match(&text.replace("**", ""))
+}
 
 /// Plain text; only **bold** stays, which the app can show.
 fn clean(raw: &str) -> String {
@@ -87,7 +102,8 @@ pub fn parse(file: &str) -> Vec<Story> {
                 .map_or(line.len(), |m| m.start());
             let text = clean(&line[from..to]);
             // Some were only a link.
-            if text.chars().filter(|c| c.is_alphanumeric()).count() > 3 {
+            let words = text.chars().filter(|c| c.is_alphanumeric()).count() > 3;
+            if words && !about_smoking(&text) {
                 out.push(Story {
                     kanji: kanji.clone(),
                     author: head[1].to_string(),
@@ -133,6 +149,28 @@ pub fn version(conn: &Connection) -> Result<String> {
     Ok(crate::db::get_meta(conn, VERSION)?.unwrap_or_default())
 }
 
+/// Take out stories about smoking that were imported before.
+pub fn prune(conn: &Connection) -> Result<usize> {
+    let ids = conn
+        .prepare("SELECT id, text FROM koohii")?
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut gone = 0;
+    for (id, _) in ids.iter().filter(|(_, text)| about_smoking(text)) {
+        gone += conn.execute("DELETE FROM koohii WHERE id = ?1", [id])?;
+    }
+    if gone > 0 {
+        changed(conn)?;
+    }
+    Ok(gone)
+}
+
+/// Any other value tells the iPhone to get the stories again.
+fn changed(conn: &Connection) -> Result<()> {
+    let stamp: String = conn.query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?;
+    crate::db::set_meta(conn, VERSION, &stamp)
+}
+
 /// Make this the main story of its kanji; a new one is added. Claude's earlier
 /// one goes.
 pub fn choose(conn: &Connection, story: &Story) -> Result<()> {
@@ -150,9 +188,7 @@ pub fn choose(conn: &Connection, story: &Story) -> Result<()> {
             [&story.kanji, &story.text],
         )?;
     }
-    // Any other value tells the iPhone to get the stories again.
-    let stamp: String = conn.query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?;
-    crate::db::set_meta(conn, VERSION, &stamp)
+    changed(conn)
 }
 
 /// The stories of one kanji: the main one, then the most liked.
@@ -184,6 +220,42 @@ fn select(conn: &Connection, filter: &str, args: impl rusqlite::Params) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stories_about_smoking_are_left_out() {
+        for bad in [
+            "A cigarette behind the ear.",
+            "Old people like to smoke.",
+            "Old people smoke pot.",
+            "He **smokes** all day.",
+            "They sit smoking hemp.",
+            "Your overflowing ashtray.",
+        ] {
+            assert!(about_smoking(bad), "{bad}");
+        }
+        for fine in [
+            "They send a message with smoke signals.",
+            "The tires leave a cloud of smoke.",
+            "Where there's **SMOKE**, there's fire.",
+            "His launcher is still smoking.",
+        ] {
+            assert!(!about_smoking(fine), "{fine}");
+        }
+        let mut conn = crate::db::open(Path::new(":memory:")).unwrap();
+        let story = |text: &str| Story {
+            kanji: "取".into(),
+            author: "ann".into(),
+            votes: 1,
+            text: text.into(),
+            pick: false,
+        };
+        let both = [story("Take a cigar from the ear."), story("Take a coin.")];
+        store(&mut conn, &both, "1").unwrap();
+        assert_eq!(prune(&conn).unwrap(), 1);
+        assert_eq!(all(&conn).unwrap(), both[1..]);
+        assert_ne!(version(&conn).unwrap(), "1");
+        assert_eq!(prune(&conn).unwrap(), 0);
+    }
 
     #[test]
     fn the_chosen_story_comes_first() {

@@ -155,6 +155,8 @@ Don't commit these files. Add them to `.gitignore`.
   wants Koohii stories wherever one is usable, so don't make the picker strict. A word of one kanji shows the
   story of that kanji. A word of several kanji must be built from them (`unbuilt`); if its reading can't be
   divided (大人), it gets the pieces and a sound hook. Words in kana have only the sound.
+- No mnemonics about cigarettes or smoking (owner, 2026-12-31): `about_smoking` in `src/koohii.rs` keeps them
+  out of the import, the picks and Claude's texts.
 - "Write a new mnemonic" on a kanji also takes another main story.
 - `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
   `--kind compound` does only words built from their kanji. Their stories hold nothing striking except the
