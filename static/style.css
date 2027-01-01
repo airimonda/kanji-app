@@ -429,12 +429,12 @@ rt { font-size: .32em; }
 .sc-move { transform: translate(var(--x1), var(--y1)) rotate(var(--a1)) scale(var(--s1)); }
 .sc-tile { opacity: 0; transform: translate(100px, 0); }
 .play .sc-pop { animation: sc-pop .3s var(--d) cubic-bezier(.3, 1.6, .6, 1) backwards; }
-.play .sc-move { animation: sc-move .4s 1.35s ease-in-out backwards; }
-.play .sc-tile { animation: sc-tile .3s 1.35s ease-in both; }
-.play .sc-whole { transform-origin: 100px 31px; animation: sc-pop .3s 1.62s cubic-bezier(.3, 1.6, .6, 1) backwards; }
-.play .sc-late { animation: sc-fade .25s 1.6s backwards; }
-.play .sc-last { transform-origin: 100px 122px; animation: sc-pop .35s 1.95s cubic-bezier(.3, 1.5, .6, 1) backwards; }
-.play .sc-word { animation: sc-fade .2s var(--d, 2.2s) backwards; }
+.play .sc-move { animation: sc-move .4s calc(1.35s - var(--skip, 0s)) ease-in-out backwards; }
+.play .sc-tile { animation: sc-tile .3s calc(1.35s - var(--skip, 0s)) ease-in both; }
+.play .sc-whole { transform-origin: 100px 31px; animation: sc-pop .3s calc(1.62s - var(--skip, 0s)) cubic-bezier(.3, 1.6, .6, 1) backwards; }
+.play .sc-late { animation: sc-fade .25s calc(1.6s - var(--skip, 0s)) backwards; }
+.play .sc-last { transform-origin: 100px 122px; animation: sc-pop .35s calc(1.95s - var(--skip, 0s)) cubic-bezier(.3, 1.5, .6, 1) backwards; }
+.play .sc-word { animation: sc-fade .2s var(--d, calc(2.2s - var(--skip, 0s))) backwards; }
 @keyframes sc-pop { from { opacity: 0; transform: scale(.2); } }
 @keyframes sc-fade { from { opacity: 0; } }
 @keyframes sc-move { from { transform: translate(var(--x0), var(--y0)) rotate(0deg) scale(var(--s0)); } }

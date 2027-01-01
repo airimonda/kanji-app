@@ -175,6 +175,8 @@ Don't commit these files. Add them to `.gitignore`.
   built from its pieces and never shows the scene of its one kanji, which means something else.
 - Words of several pieces have their own scene too (owner's wish, 2027-01-01), stored under the word. Below it,
   each kanji made of simpler ones (`inside`) opens to its own scene: the owner gets most out of those.
+- No scene starts blank: a piece without a drawing in `static/art.js` shows its own scene as a little card (`cards`
+  in `scene::of`). Judge new scenes strictly: whole people, no loose hands or heads, a few large things that touch.
 - Example sentences keep to the JLPT level of their card (`course::jlpt`, by its hardest kanji): the prompt
   gives the grammar, code refuses kanji more than one level harder (`check_level`), and `kanji write --level` has existing ones
   rated and replaced. `leveled` remembers those found fine.

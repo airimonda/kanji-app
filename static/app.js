@@ -477,20 +477,24 @@
     const size = Math.min(41, 160 / [...kanji].length);
     const wide = size * [...kanji].length + 15;
     const text = (x, size, shape) => `<text x="${x}" y="${31 + size * 0.36}" font-size="${size}" text-anchor="middle" fill="#1c1a47">${shape}</text>`;
-    const put = drawn ? drawn.put : parts.map((_, i) => ({ x: 100 + (i - (n - 1) / 2) * Math.min(46, 170 / n), y: 60, size: Math.min(64, 190 / n), turn: 0 }));
+    const place = (p, art = Art.art(p.art)) => `<g transform="translate(${p.x} ${p.y}) rotate(${p.turn || 0}) scale(${p.size / 100}) translate(-50 -50)">${art}</g>`;
+    // A piece without a drawing shows its own scene as a little card.
+    const card = (own) => `<rect x="2" y="17" width="96" height="66" rx="8" fill="#1c1a47"/><g transform="translate(6 23.6) scale(.44)">${own.back}${own.put.map((p, i) => place(p, Art.art(own.parts[i][1], own.parts[i][0]))).join('')}${(own.more || []).map((p) => place(p)).join('')}${own.front}</g>`;
+    const cards = (drawn && drawn.cards) || {};
+    const art = parts.map((p) => Art.art(p.shape, p.name) || (cards[p.shape] ? card(cards[p.shape]) : ''));
+    const put = drawn ? drawn.put.map((p, i) => (cards[parts[i].shape] ? { ...p, size: 0 } : p)) : parts.map((_, i) => ({ x: 100 + (i - (n - 1) / 2) * Math.min(46, 170 / n), y: 60, size: Math.min(64, 190 / n), turn: 0 }));
     const move = (p, i, art) => {
-      const from = Math.min(56, width - 6);
+      const from = Math.min(cards[parts[i].shape] ? 94 : 56, width - 6);
       const vars = { x0: `${width * (i + 0.5)}px`, y0: '122px', s0: from / 100, x1: `${p.x}px`, y1: `${p.y + 62}px`, s1: p.size / 100, a1: `${p.turn || 0}deg`, d: `${i * step}s` };
       return g('sc-move', [g('sc-pop', `<g transform="translate(-50 -50)">${art}</g>`, vars)], vars);
     };
-    const place = (p) => `<g transform="translate(${p.x} ${p.y}) rotate(${p.turn || 0}) scale(${p.size / 100}) translate(-50 -50)">${Art.art(p.art)}</g>`;
     const stage = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     stage.setAttribute('viewBox', '0 0 200 182');
     stage.setAttribute('aria-hidden', 'true');
     stage.append(
       g('sc-late', drawn ? [g('sc-down', drawn.back)] : []),
-      ...parts.map((p, i) => move(put[i], i, Art.art(p.shape, p.name))),
-      g('sc-late sc-last', drawn ? [g('sc-down', (drawn.more || []).map(place).join('') + drawn.front)] : []),
+      ...parts.map((p, i) => move(put[i], i, art[i])),
+      g('sc-late sc-last', drawn ? [g('sc-down', (drawn.more || []).map((p) => place(p)).join('') + drawn.front)] : []),
       ...parts.map((p, i) => g('sc-tile', [g('sc-pop', `<rect x="${-tile / 2}" y="${31 - tile / 2}" width="${tile}" height="${tile}" rx="${tile / 6}" fill="#fff3d2"/>${text(0, Math.min(tile * 0.72, (tile * 0.9) / [...p.shape].length), p.shape)}`, { d: `${i * step}s` })], { x0: `${width * (i + 0.5)}px` })),
       g('sc-whole', `<rect x="${100 - wide / 2}" y="3" width="${wide}" height="56" rx="9" fill="#fff3d2"/>${text(100, size, kanji)}`),
     );
@@ -500,6 +504,8 @@
       return el;
     }) : [];
     const button = h('button', { type: 'button', class: 'scene', title: 'Play again' }, stage, h('span', { class: 'sc-line' }, words, h('span', { class: 'sc-word sc-mean' }, words.length ? ' = ' : '', h('strong', null, meaning))));
+    // With no drawing to put together, the scene comes as soon as the pieces are read.
+    if (!art.some(Boolean)) button.style.setProperty('--skip', `${1 - (n - 1) * step}s`);
     button.addEventListener('click', () => {
       button.classList.remove('play');
       void button.offsetWidth; // starts the animation over

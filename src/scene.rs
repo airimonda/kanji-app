@@ -11,13 +11,13 @@ use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{mpsc, LazyLock, Mutex};
 use std::time::Duration;
 
 /// Which scenes a device has; empty for none.
 const VERSION: &str = "scene_version";
-const ARTIST: (&str, &str) = ("opus", "low");
+const ARTIST: (&str, &str) = ("opus", "medium");
 const BATCH: usize = 6;
 
 const SYSTEM: &str = r##"You draw tiny scenes that help a learner remember kanji. Each scene acts out one sentence so clearly that the picture alone gives the meaning.
@@ -35,7 +35,11 @@ Rules:
 - Show the ACTION and the MEANING. Parts touch or act on each other as the sentence says; never just a row of things. The meaning must be the clearest thing.
 - Nothing that isn't in the sentence. No decoration, no stars, no scenery for its own sake.
 - Everything stays inside 6..194 by 6..114. Things that stand share one ground line. Don't cover faces.
-- SVG: only path, circle, ellipse, rect, line, polygon, g, with the attributes d, cx, cy, r, x, y, x1, y1, x2, y2, width, height, rx, ry, points, fill, stroke, stroke-width, stroke-linecap, stroke-linejoin, opacity, transform. Attributes in double quotes. Close every element. At most 14 elements in back and front together.
+- SVG: only path, circle, ellipse, rect, line, polygon, g, with the attributes d, cx, cy, r, x, y, x1, y1, x2, y2, width, height, rx, ry, points, fill, stroke, stroke-width, stroke-linecap, stroke-linejoin, opacity, transform. Attributes in double quotes. Close every element. At most 26 elements in back and front together.
+- One clear moment, large. Two or three things that touch beat six that float. A person in the action has a whole body with a face, arms that start at the shoulders and end in hands, and legs that reach the ground: draw such a person yourself.
+- No loose body parts: no hand, arm, leg, mouth or head floating alone, unless the meaning is that body part. A hand belongs to an arm that enters from a person or from the edge.
+- A ready drawing that would only hang in the air, lie over something else or look odd in the action gets size 0; draw that thing yourself, where it belongs.
+- Don't show a number as a cloud of dots; show that many of the real things.
 - Plan where each thing is before you answer, and check that a body, a hand or a tool really meets what it acts on.
 - Kind and harmless: no blood, no nudity, nothing sexual.
 
@@ -91,6 +95,8 @@ static TAG: LazyLock<Regex> = LazyLock::new(|| {
         r#"^<(?:/(g|path|circle|ellipse|rect|line|polygon)|(g|path|circle|ellipse|rect|line|polygon)((?: (?:d|cx|cy|r|x|y|x1|y1|x2|y2|width|height|rx|ry|points|fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|opacity|transform)="[A-Za-z0-9#., ()-]*")*) ?(/?))>"#,
     )
 });
+
+static DRAWN: LazyLock<BTreeSet<String>> = LazyLock::new(drawings);
 
 /// Every shape `static/art.js` has a drawing for.
 fn drawings() -> BTreeSet<String> {
@@ -243,12 +249,46 @@ pub fn of(conn: &Connection, kanji: &str, mnemonic: &str) -> Result<Option<Value
         )
         .optional()?;
     let scene: Option<Value> = found.and_then(|s| serde_json::from_str(&s).ok());
-    Ok(scene.map(|mut scene| {
-        if built(kanji, mnemonic) {
-            scene["shapes"] = json!(card.shapes);
+    scene
+        .map(|mut scene| {
+            if built(kanji, mnemonic) {
+                scene["shapes"] = json!(card.shapes);
+            }
+            scene["cards"] = json!(cards(conn, kanji, &card.shapes)?);
+            Ok(scene)
+        })
+        .transpose()
+}
+
+/// The own scenes of the pieces that have no drawing, so none starts out blank.
+fn cards(conn: &Connection, whole: &str, shapes: &[String]) -> Result<BTreeMap<String, Value>> {
+    let mut st = conn.prepare_cached(
+        "SELECT s.mnemonic, c.looks, c.data FROM scene c JOIN study_text s
+            ON s.kind = 'kanji' AND s.characters = c.kanji WHERE c.kanji = ?1",
+    )?;
+    let mut out = BTreeMap::new();
+    for shape in shapes {
+        if shape == whole || DRAWN.contains(shape) {
+            continue;
         }
-        scene
-    }))
+        let rows = st.query_map([shape], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (mnemonic, looks, data) = row?;
+            let Some(own) = card(shape, &mnemonic).filter(|c| c.looks == looks) else {
+                continue;
+            };
+            let mut scene: Value = serde_json::from_str(&data)?;
+            scene["parts"] = json!(own.parts.iter().zip(&own.shapes).collect::<Vec<_>>());
+            out.insert(shape.clone(), scene);
+        }
+    }
+    Ok(out)
 }
 
 pub fn version(conn: &Connection) -> Result<String> {
@@ -522,5 +562,29 @@ mod tests {
         assert!(of(&conn, "休", &other).unwrap().is_none());
         scene.put.pop();
         assert!(check(&c, &scene, &known).is_err());
+    }
+
+    #[test]
+    fn a_piece_without_a_drawing_brings_its_own_scene() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        assert!(!DRAWN.contains("休") && DRAWN.contains("日"));
+        let data =
+            r#"{"put":[{"x":60,"y":60,"size":50},{"x":90,"y":60,"size":50}],"back":"","front":""}"#;
+        conn.execute(
+            "INSERT INTO study_text VALUES ('kanji', '休', 'きゅう', ?1, '', '')",
+            [REST],
+        )
+        .unwrap();
+        let word = "rest (きゅう) + day (じつ) = **holiday**\nA day to rest.";
+        save(&conn, "休日", "A day to rest.", data).unwrap();
+        let cards = |conn: &Connection| of(conn, "休日", word).unwrap().unwrap()["cards"].clone();
+        assert_eq!(cards(&conn), json!({}));
+        save(&conn, "休", "A person leans on a tree.", data).unwrap();
+        let found = cards(&conn);
+        assert_eq!(
+            found["休"]["parts"],
+            json!([["person", "亻"], ["tree", "木"]])
+        );
+        assert!(found.get("日").is_none());
     }
 }
