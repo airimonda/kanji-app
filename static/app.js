@@ -2056,7 +2056,7 @@
 
   // --------------------------------------------------------------------- items
 
-  const itemFilter = { q: '', kind: '', stage: '' };
+  const itemFilter = { q: '', kind: '', stage: '', jlpt: '' };
 
   function itemsScreen(v) {
     let shown = 0;
@@ -2099,6 +2099,7 @@
         { class: 'row' },
         select('Kind', 'kind', Object.entries(KIND_LABEL)),
         select('Stage', 'stage', STAGE_NAMES.map((s) => [s, capital(s)])),
+        select('JLPT level', 'jlpt', ['N5', 'N4', 'N3', 'N2', 'N1'].map((n) => [n, n])),
       ),
       count,
       list,
@@ -2122,6 +2123,7 @@
       const params = new URLSearchParams({ q: itemFilter.q.trim(), offset: String(offset), limit: '50' });
       if (itemFilter.kind) params.set('kind', itemFilter.kind);
       if (itemFilter.stage) params.set('stage', itemFilter.stage);
+      if (itemFilter.jlpt) params.set('jlpt', itemFilter.jlpt);
       more.disabled = true;
       let data;
       try {

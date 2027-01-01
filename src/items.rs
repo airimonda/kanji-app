@@ -7,6 +7,7 @@ use crate::kana::{
 };
 use crate::{course, idiom, koohii, llm, scene, srs};
 use anyhow::{bail, Context, Result};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
@@ -673,6 +674,8 @@ pub struct Filter<'a> {
     pub q: &'a str,
     pub kind: &'a str,
     pub stage: &'a str,
+    /// Kanji and words of this level, such as N4; empty for everything.
+    pub jlpt: &'a str,
     pub offset: i64,
     pub limit: i64,
 }
@@ -694,24 +697,34 @@ pub fn list(conn: &Connection, f: &Filter) -> Result<(Vec<Item>, i64)> {
     let Some((lo, hi)) = stage_range(f.stage) else {
         bail!("unknown stage group: {}", f.stage)
     };
+    if !f.jlpt.is_empty() && !course::JLPT.contains(&f.jlpt) {
+        bail!("unknown JLPT level: {}", f.jlpt)
+    }
+    conn.create_scalar_function(
+        "jlpt",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |c| Ok(course::JLPT[course::jlpt(&c.get::<String>(0)?)]),
+    )?;
     let q = f.q.trim();
     let like = format!("%{}%", dict::like_escape(q));
     let wher = format!(
         "stage BETWEEN ?1 AND ?2 AND (?3 = '' OR kind = ?3)
         AND (?4 <> '' OR {SHOWN})
         AND (?4 = '' OR characters LIKE ?5 ESCAPE '\\' OR reading LIKE ?5 ESCAPE '\\'
-             OR readings LIKE ?5 ESCAPE '\\' OR meanings LIKE ?5 ESCAPE '\\')"
+             OR readings LIKE ?5 ESCAPE '\\' OR meanings LIKE ?5 ESCAPE '\\')
+        AND (?6 = '' OR (kind <> 'component' AND jlpt(characters) = ?6))"
     );
     let total = count(
         conn,
         &format!("SELECT count(*) FROM item WHERE {wher}"),
-        params![lo, hi, f.kind, q, like],
+        params![lo, hi, f.kind, q, like, f.jlpt],
     )?;
     let items = query(
         conn,
         &format!(
             "SELECT * FROM item WHERE {wher}
-             ORDER BY characters = ?4 DESC, stage, coalesce(level, 999), id LIMIT ?6 OFFSET ?7"
+             ORDER BY characters = ?4 DESC, stage, coalesce(level, 999), id LIMIT ?7 OFFSET ?8"
         ),
         params![
             lo,
@@ -719,6 +732,7 @@ pub fn list(conn: &Connection, f: &Filter) -> Result<(Vec<Item>, i64)> {
             f.kind,
             q,
             like,
+            f.jlpt,
             f.limit.clamp(1, 200),
             f.offset.max(0)
         ],

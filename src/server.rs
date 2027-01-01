@@ -864,6 +864,7 @@ struct ListQuery {
     q: String,
     kind: String,
     stage: String,
+    jlpt: String,
     offset: i64,
     limit: i64,
 }
@@ -874,6 +875,7 @@ impl Default for ListQuery {
             q: String::new(),
             kind: String::new(),
             stage: String::new(),
+            jlpt: String::new(),
             offset: 0,
             limit: 50,
         }
@@ -886,6 +888,7 @@ async fn list_items(State(app): Shared, Query(p): Query<ListQuery>) -> Api {
         q: &p.q,
         kind: &p.kind,
         stage: &p.stage,
+        jlpt: &p.jlpt,
         offset: p.offset,
         limit: p.limit,
     };

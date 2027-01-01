@@ -150,6 +150,7 @@ fn imported_words_without_a_meaning_are_left_out() {
             kind: "",
             stage: "",
             limit: 50,
+            jlpt: "",
             offset: 0,
         };
         items::list(&conn, &f).unwrap().0
@@ -483,6 +484,29 @@ async fn add_learn_edit_delete() {
     assert_eq!(i["meanings"], json!(["person", "human"]));
     let (_, i) = call(&app, "GET", "/api/items?q=human&stage=spark", Value::Null).await;
     assert_eq!(i["total"], 1);
+    // Every kanji and word has one level; components have none.
+    let mut totals = Vec::new();
+    for filter in [
+        "",
+        "kind=component",
+        "jlpt=N5",
+        "jlpt=N4",
+        "jlpt=N3",
+        "jlpt=N2",
+        "jlpt=N1",
+    ] {
+        let (_, i) = call(&app, "GET", &format!("/api/items?{filter}"), Value::Null).await;
+        if filter.starts_with("jlpt") {
+            for item in i["items"].as_array().unwrap() {
+                assert_eq!(item["jlpt"], filter[5..], "{}", item["characters"]);
+            }
+        }
+        totals.push(i["total"].as_i64().unwrap());
+    }
+    assert!(totals[1] > 0 && totals[2] > 0);
+    assert_eq!(totals[0], totals[1..].iter().sum::<i64>());
+    let (code, _) = call(&app, "GET", "/api/items?jlpt=N9", Value::Null).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
     assert_eq!(
         call(&app, "DELETE", &path, Value::Null).await.0,
         StatusCode::OK
