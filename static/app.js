@@ -814,13 +814,13 @@
     view = { alive: true, root, cleanups: [], onKey: null, dirty: null };
     document.body.classList.remove('in-session');
     document.getElementById('main').replaceChildren(root);
-    const section = name === 'add' ? 'items' : name;
+    const section = name === 'add' || name === 'kanji' ? 'items' : name;
     for (const link of document.querySelectorAll('nav a')) {
       if (link.getAttribute('href') === `#/${section}`) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
     window.scrollTo(0, 0);
-    const screen = name === 'items' && arg ? (v) => editScreen(v, arg) : name === 'levels' && arg ? (v) => levelScreen(v, arg) : SCREENS[name] || homeScreen;
+    const screen = name === 'items' && arg ? (v) => editScreen(v, arg) : name === 'levels' && arg ? (v) => levelScreen(v, arg) : name === 'kanji' && arg ? (v) => previewScreen(v, arg) : SCREENS[name] || homeScreen;
     screen(view);
   }
 
@@ -2104,7 +2104,7 @@
         'div',
         { class: 'row' },
         select('Kind', 'kind', Object.entries(KIND_LABEL)),
-        select('Stage', 'stage', STAGE_NAMES.map((s) => [s, capital(s)])),
+        select('Stage', 'stage', [...STAGE_NAMES.map((s) => [s, capital(s)]), ['unopened', 'Not opened yet']]),
         select('JLPT level', 'jlpt', ['N5', 'N4', 'N3', 'N2', 'N1'].map((n) => [n, n])),
       ),
       count,
@@ -2147,12 +2147,15 @@
         list.replaceChildren();
         shown = 0;
       }
-      list.append(...data.items.map(itemRow));
-      shown += data.items.length;
-      count.textContent = data.total === 1 ? '1 item' : `${data.total} items`;
+      list.append(...data.items.map(itemRow), ...data.unopened.map(unopenedRow));
+      const got = data.items.length + data.unopened.length;
+      shown += got;
+      const own = data.total === 1 ? '1 item' : `${data.total} items`;
+      const waiting = `${data.unopened_total} kanji not opened yet`;
+      count.textContent = !data.unopened_total ? own : data.total ? `${own}, ${waiting}` : waiting;
       more.disabled = false;
       more.textContent = 'Load more';
-      more.hidden = shown >= data.total || !data.items.length;
+      more.hidden = shown >= data.total + data.unopened_total || !got;
     }
 
     load(true);
@@ -2175,6 +2178,57 @@
         ),
         star(item.stage_name, { label: capital(item.stage_name) }),
       ),
+    );
+  }
+
+  // A kanji of a constellation that isn't open yet.
+  function unopenedRow(k) {
+    return h(
+      'li',
+      { class: 'unopened' },
+      h(
+        'a',
+        { href: `#/kanji/${encodeURIComponent(k.characters)}` },
+        characters(k, false),
+        h('span', { class: 'summary' }, h('span', null, enList(k.meanings.slice(0, 3))), h('span', { class: 'small' }, `${k.jlpt}, ${k.constellation}, not opened yet`)),
+      ),
+    );
+  }
+
+  // Its card before it is a lesson: only to look at.
+  function previewScreen(v, arg) {
+    const kanji = decodeURIComponent(arg);
+    loadInto(
+      v,
+      () => api('GET', `/api/kanji/${encodeURIComponent(kanji)}`),
+      ({ item, id, level, constellation, theme }) => {
+        if (id !== null) {
+          location.replace(`#/items/${id}`);
+          return;
+        }
+        const status = h('p', { role: 'status' });
+        const add = h('button', { type: 'button', class: 'primary' }, 'Add to my lessons');
+        add.addEventListener('click', async () => {
+          add.disabled = true;
+          try {
+            const reply = await api('POST', '/api/add-kanji', { kanji: [kanji], components: true });
+            const own = reply.items.find((i) => i.kind === 'kanji');
+            if (v.alive) location.replace(`#/items/${own.id}`);
+          } catch (error) {
+            status.textContent = error.message;
+            add.disabled = false;
+          }
+        });
+        v.root.append(
+          h('p', null, h('a', { class: 'button', href: '#/items' }, 'Back to library')),
+          h('div', { class: 'card bleed', 'data-kind': 'kanji' }, squares(item, true), h('span', { class: 'kind' }, 'Kanji')),
+          h('p', { class: 'muted' }, `Not opened yet. ${item.jlpt}, in the constellation ${constellation} (${theme}).`),
+          h('div', { class: 'row' }, add, h('a', { class: 'button', href: `#/levels/${level}` }, `See ${constellation}`)),
+          status,
+          itemFacts(item),
+          item.scene ? '' : h('p', { class: 'muted' }, item.written ? 'No animation yet.' : 'No story or animation yet.'),
+        );
+      },
     );
   }
 

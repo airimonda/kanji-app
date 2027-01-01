@@ -407,6 +407,29 @@ async fn add_learn_edit_delete() {
         StatusCode::BAD_REQUEST
     );
 
+    // A kanji of the course shows in the library before it is an item.
+    let waiting = "/api/items?q=eat&stage=unopened";
+    let (_, u) = call(&app, "GET", waiting, Value::Null).await;
+    assert_eq!((&u["total"], &u["unopened_total"]), (&json!(0), &json!(1)));
+    assert_eq!(u["unopened"][0]["characters"], "食");
+    for none in [
+        "q=eat&jlpt=N1",
+        "q=eat&kind=vocab",
+        "q=eat&stage=glow",
+        "q=eat&offset=1",
+    ] {
+        let (_, u) = call(&app, "GET", &format!("/api/items?{none}"), Value::Null).await;
+        assert_eq!(u["unopened"], json!([]), "{none}");
+    }
+    let preview = "/api/kanji/%E9%A3%9F";
+    let (_, p) = call(&app, "GET", preview, Value::Null).await;
+    assert_eq!(
+        (&p["id"], &p["item"]["meanings"]),
+        (&Value::Null, &json!(["eat"]))
+    );
+    let (code, _) = call(&app, "GET", "/api/kanji/x", Value::Null).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+
     let (_, k) = call(
         &app,
         "POST",
@@ -418,6 +441,10 @@ async fn add_learn_edit_delete() {
         (&k["created"], &k["items"][0]["kind"]),
         (&json!(3), &json!("component"))
     );
+    let (_, u) = call(&app, "GET", waiting, Value::Null).await;
+    assert_eq!(u["unopened_total"], 0);
+    let (_, p) = call(&app, "GET", preview, Value::Null).await;
+    assert!(p["id"].is_i64());
 
     let settings = json!({"lesson_batch": 2, "daily_lesson_limit": 3});
     assert_eq!(

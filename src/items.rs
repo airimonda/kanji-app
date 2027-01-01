@@ -11,7 +11,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Item {
     pub id: i64,
     pub kind: String,
@@ -286,6 +286,22 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Item>> {
     Ok(conn
         .query_row("SELECT * FROM item WHERE id = ?1", [id], Item::from_row)
         .optional()?)
+}
+
+/// A kanji of the course that isn't an item yet, as its card will look. It has
+/// no id, and nothing is stored.
+pub fn preview(conn: &Connection, kanji: &str) -> Result<Option<ItemView>> {
+    let Some(info) = dict::kanji_info(conn, kanji)? else {
+        return Ok(None);
+    };
+    let item = Item {
+        kind: "kanji".into(),
+        characters: kanji.into(),
+        readings: info.accepted_readings(),
+        meanings: info.meanings,
+        ..Item::default()
+    };
+    view(conn, item).map(Some)
 }
 
 pub fn by_wk_id(conn: &Connection, wk: i64) -> Result<Option<Item>> {

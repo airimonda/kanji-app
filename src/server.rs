@@ -171,6 +171,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/lessons/waiting", get(waiting_lessons))
         .route("/api/lessons/finish", post(finish_lessons))
         .route("/api/items", get(list_items))
+        .route("/api/kanji/{kanji}", get(preview_kanji))
         .route(
             "/api/items/{id}",
             get(get_item).patch(edit_item).delete(delete_item),
@@ -882,6 +883,56 @@ impl Default for ListQuery {
     }
 }
 
+/// The stage filter for kanji of the course that aren't items yet.
+const UNOPENED: &str = "unopened";
+
+/// Those kanji in the order of the course, as far as they match the filter.
+fn unopened(conn: &Connection, course: &Course, p: &ListQuery) -> Result<Vec<Value>> {
+    let asked =
+        matches!(p.stage.as_str(), "" | UNOPENED) && matches!(p.kind.as_str(), "" | "kanji");
+    if !asked {
+        return Ok(Vec::new());
+    }
+    let progress = Progress::load(conn)?;
+    let q = p.q.trim().to_lowercase();
+    let mut out = Vec::new();
+    for (index, level) in course.levels.iter().enumerate() {
+        for k in &level.kanji {
+            let jlpt = course::JLPT[course::jlpt(k)];
+            if progress.kanji(k).is_some() || !(p.jlpt.is_empty() || p.jlpt == jlpt) {
+                continue;
+            }
+            let Some(info) = dict::kanji_info(conn, k)? else {
+                continue;
+            };
+            let readings = info.accepted_readings();
+            let mut names = info.meanings.iter().map(|m| m.to_lowercase());
+            let found = q.contains(k.as_str())
+                || names.any(|m| m.contains(&q))
+                || readings.iter().any(|r| r.contains(&q));
+            if found {
+                out.push(json!({
+                    "kind": "kanji", "characters": k, "meanings": info.meanings, "jlpt": jlpt,
+                    "level": index + 1, "constellation": course.figure(index).0,
+                }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn preview_kanji(State(app): Shared, Path(kanji): Path<String>) -> Api {
+    let conn = app.db();
+    let course = app.course(&conn)?;
+    let level = course.level_of(&kanji).ok_or_else(not_found)?;
+    let id = items::find(&conn, "kanji", &kanji, "")?.map(|i| i.id);
+    let item = items::preview(&conn, &kanji)?.ok_or_else(not_found)?;
+    Ok(Json(json!({
+        "item": item, "id": id, "level": level + 1, "constellation": course.figure(level).0,
+        "theme": course.levels[level].theme,
+    })))
+}
+
 async fn list_items(State(app): Shared, Query(p): Query<ListQuery>) -> Api {
     let conn = app.db();
     let filter = Filter {
@@ -892,10 +943,20 @@ async fn list_items(State(app): Shared, Query(p): Query<ListQuery>) -> Api {
         offset: p.offset,
         limit: p.limit,
     };
-    let (list, total) = items::list(&conn, &filter)?;
-    Ok(Json(
-        json!({ "items": views(&conn, list)?, "total": total }),
-    ))
+    let (list, total) = match p.stage.as_str() {
+        UNOPENED => (Vec::new(), 0),
+        _ => items::list(&conn, &filter)?,
+    };
+    // They come after the items, on the same pages.
+    let rest = unopened(&conn, app.course(&conn)?, &p)?;
+    let waiting = rest.len();
+    let limit = p.limit.clamp(1, 200) as usize;
+    let skip = (p.offset.max(0) - total).max(0) as usize;
+    let room = limit - list.len();
+    let rest: Vec<Value> = rest.into_iter().skip(skip).take(room).collect();
+    Ok(Json(json!({
+        "items": views(&conn, list)?, "total": total, "unopened": rest, "unopened_total": waiting,
+    })))
 }
 
 fn item_json(conn: &Connection, item: Option<items::Item>) -> Api {

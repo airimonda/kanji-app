@@ -389,6 +389,8 @@ rt { font-size: .32em; }
 .entry { background: none; border-radius: 0; font-weight: 400; }
 .items .star { --size: 38px; margin-left: auto; }
 .items .glyph, .entry .glyph { flex: 0 0 35%; max-width: 9.5rem; font-size: 1.6rem; }
+.unopened a { color: var(--muted); }
+.unopened .glyph { opacity: .6; }
 .items .glyph.placeholder { font-size: .875rem; padding: 0; }
 .summary { display: flex; flex-direction: column; }
 .entry-panel { padding: 0 2px 18px; }
