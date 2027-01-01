@@ -100,6 +100,14 @@ pub struct Related {
     pub meanings: Vec<String>,
 }
 
+/// A kanji inside a word, with how its own parts make it.
+#[derive(Debug, Serialize)]
+pub struct Inside {
+    pub characters: String,
+    pub mnemonic: String,
+    pub scene: Option<serde_json::Value>,
+}
+
 /// An item with everything the UI shows next to it.
 #[derive(Debug, Serialize)]
 pub struct ItemView {
@@ -110,6 +118,8 @@ pub struct ItemView {
     pub parts: Vec<Part>,
     pub components: Vec<Related>,
     pub kanji: Vec<Related>,
+    /// The kanji of a word of several pieces that are made of parts themselves.
+    pub inside: Vec<Inside>,
     /// Your words that use this kanji.
     pub words: Vec<Related>,
     /// KANJIDIC2 readings of a kanji: on'yomi in katakana, kun'yomi in hiragana.
@@ -196,6 +206,24 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         }
         _ => None,
     };
+    let mut inside = Vec::new();
+    if item.kind == "vocab" && kanji_mnemonic.is_none() {
+        for c in kanji_in(&item.characters) {
+            let Some(k) = find(conn, "kanji", &c, "")? else {
+                continue;
+            };
+            let Some(text) = llm::text(conn, &k)? else {
+                continue;
+            };
+            if text.mnemonic.lines().next().unwrap_or("").contains(" + ") {
+                inside.push(Inside {
+                    scene: scene::for_item(conn, &k, None)?,
+                    characters: c,
+                    mnemonic: text.mnemonic,
+                });
+            }
+        }
+    }
     let koohii = if item.kind == "kanji" {
         koohii::best(conn, &item.characters)?
     } else {
@@ -217,6 +245,7 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         on,
         kun,
         written: llm::text(conn, &item)?,
+        inside,
         kanji_mnemonic,
         koohii,
         scene,

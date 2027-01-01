@@ -85,12 +85,12 @@ enum Cmd {
         #[arg(long, default_value_t = 6)]
         jobs: usize,
     },
-    /// Have Claude draw a scene for every kanji that has none for its mnemonic
+    /// Have Claude draw a scene for every kanji and built word that has none for its mnemonic
     Draw {
         /// Stop after this many kanji
         #[arg(long, default_value_t = 100_000)]
         limit: usize,
-        /// Only these kanji, for example 休明
+        /// Only these kanji, for example 休明, or words, for example 明日,交通
         #[arg(long, default_value = "")]
         only: String,
         /// Draw them again, also if they have a scene

@@ -474,6 +474,8 @@
     const step = Math.min(0.4, 1 / n);
     const width = 200 / n;
     const tile = Math.min(46, width - 6);
+    const size = Math.min(41, 160 / [...kanji].length);
+    const wide = size * [...kanji].length + 15;
     const text = (x, size, shape) => `<text x="${x}" y="${31 + size * 0.36}" font-size="${size}" text-anchor="middle" fill="#1c1a47">${shape}</text>`;
     const put = drawn ? drawn.put : parts.map((_, i) => ({ x: 100 + (i - (n - 1) / 2) * Math.min(46, 170 / n), y: 60, size: Math.min(64, 190 / n), turn: 0 }));
     const move = (p, i, art) => {
@@ -489,8 +491,8 @@
       g('sc-late', drawn ? [g('sc-down', drawn.back)] : []),
       ...parts.map((p, i) => move(put[i], i, Art.art(p.shape, p.name))),
       g('sc-late sc-last', drawn ? [g('sc-down', (drawn.more || []).map(place).join('') + drawn.front)] : []),
-      ...parts.map((p, i) => g('sc-tile', [g('sc-pop', `<rect x="${-tile / 2}" y="${31 - tile / 2}" width="${tile}" height="${tile}" rx="${tile / 6}" fill="#fff3d2"/>${text(0, tile * 0.72, p.shape)}`, { d: `${i * step}s` })], { x0: `${width * (i + 0.5)}px` })),
-      g('sc-whole', `<rect x="72" y="3" width="56" height="56" rx="9" fill="#fff3d2"/>${text(100, 41, kanji)}`),
+      ...parts.map((p, i) => g('sc-tile', [g('sc-pop', `<rect x="${-tile / 2}" y="${31 - tile / 2}" width="${tile}" height="${tile}" rx="${tile / 6}" fill="#fff3d2"/>${text(0, Math.min(tile * 0.72, (tile * 0.9) / [...p.shape].length), p.shape)}`, { d: `${i * step}s` })], { x0: `${width * (i + 0.5)}px` })),
+      g('sc-whole', `<rect x="${100 - wide / 2}" y="3" width="${wide}" height="56" rx="9" fill="#fff3d2"/>${text(100, size, kanji)}`),
     );
     const words = n > 1 || parts[0].shape !== kanji ? parts.map((p, i) => {
       const el = h('span', { class: 'sc-word' }, i ? h('span', { class: 'plus' }, ' + ') : null, `${p.name} `, h('span', { class: 'muted', lang: 'ja' }, p.shape));
@@ -556,7 +558,8 @@
       parts = first.split(' + ').map((x) => x.match(/^(.+) \((.+)\)$/));
       if (parts.includes(null)) return null;
       parts = parts.map((x) => ({ name: x[1], shape: x[2] }));
-      picture = h('p', null, lines[1]);
+      const drawn = item.scene;
+      picture = [drawn ? scene(item.characters, parts.map((p, i) => ({ name: p.name, shape: drawn.shapes[i] })), meaning, drawn) : null, h('p', null, lines[1])];
     } else {
       // The kanji's own parts and picture.
       const steps = item.kanji.length === 1 && item.kanji_mnemonic ? kanjiSteps(item.kanji_mnemonic) : null;
@@ -577,16 +580,32 @@
       { class: 'study' },
       h('p', { class: 'means' }, meaning),
       others.length ? h('p', { class: 'muted' }, `also ${enList(others)}`) : null,
-      step('See it', built ? h('div', { class: 'build' }, chips) : null, picture),
+      step('See it', built && !item.scene ? h('div', { class: 'build' }, chips) : null, picture),
       step('Hear it', h('div', { class: 'build' }, readingGuide(item.readings), hook ? h('span', null, 'sounds like ', h('strong', null, hook[1])) : null), story ? h('p', null, story) : null),
       h(
         'div',
         { class: 'folds' },
+        insideFolds(item),
         fold(`Example sentences (${item.jlpt})`, exampleList(item.written.sentences)),
         built ? fold('Kanji', partList(item.kanji)) : null,
       ),
       item.context ? facts([['Context', h('span', { lang: 'ja' }, item.context)]]) : null,
     );
+  }
+
+  // The kanji of a word that are made of simpler ones: tap one to see it built.
+  function insideFolds(item) {
+    return (item.inside || []).map((k) => {
+      const steps = kanjiSteps(k.mnemonic);
+      if (!steps || steps.parts.length < 2) return null;
+      return h(
+        'details',
+        { class: 'more' },
+        h('summary', null, h('b', { lang: 'ja' }, k.characters), ` ${steps.meaning} = `, h('span', { class: 'muted' }, steps.parts.map((p) => p.name).join(' + '))),
+        scene(k.characters, steps.parts, steps.meaning, k.scene),
+        h('p', null, steps.looks),
+      );
+    });
   }
 
   const studyOf = (item) => kanjiStudy(item) || wordStudy(item);
