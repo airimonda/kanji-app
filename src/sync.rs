@@ -56,7 +56,7 @@ const TEXT: &[&str] = &[
 /// Other keys, such as the key for `--lan`, stay on their device.
 const META: &str =
     "'lesson_batch','daily_lesson_limit','daily_review_limit','session_size','daily_goal',
-    'wk_level','wk_exported_at','wk_level_progressions','open_levels'";
+    'wk_level','wk_exported_at','wk_level_progressions','open_levels','study_level'";
 
 const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 /// The same item gets the same name on every device.

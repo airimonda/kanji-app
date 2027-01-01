@@ -636,6 +636,8 @@ pub struct Progress {
     kanji: HashMap<String, Known>,
     vocab: HashMap<String, Known>,
     opened: Vec<usize>,
+    /// The level the user switched to, if any.
+    chosen: Option<usize>,
 }
 
 impl Progress {
@@ -644,6 +646,9 @@ impl Progress {
             kanji: HashMap::new(),
             vocab: HashMap::new(),
             opened: opened(conn)?,
+            chosen: db::get_meta(conn, CHOSEN)?
+                .and_then(|v| v.parse::<usize>().ok())
+                .and_then(|level| level.checked_sub(1)),
         };
         let mut st = conn.prepare(
             "SELECT kind, characters, id, stage, passed_at IS NOT NULL OR stage >= ?1
@@ -711,31 +716,44 @@ impl Progress {
         let Some(now) = self.current(course) else {
             return Vec::new();
         };
-        let levels = course.levels[..now.level].iter();
-        let kanji = levels.flat_map(|l| l.kanji.iter());
+        let levels =
+            (0..course.levels.len()).filter(|l| self.goes_first(course, now.level - 1, *l));
+        let kanji = levels.flat_map(|l| course.levels[l].kanji.iter());
         let dark = kanji.filter(|k| self.kanji(k).is_some_and(|k| !k.passed));
         dark.cloned().collect()
+    }
+
+    /// The constellation of now, and passed ones before it that may have dark kanji.
+    fn goes_first(&self, course: &Course, now: usize, level: usize) -> bool {
+        level == now || level < now && self.status(course, level).passed
     }
 
     /// Lessons in the order that completes one constellation after another:
     /// kanji up to the one of now, their words, then level by level.
     pub fn sort_lessons(&self, course: &Course, list: &mut [Item]) {
-        let now = self.current(course).map_or(0, |s| s.level);
+        let now = self.current(course).map(|s| s.level - 1);
+        let first: Vec<bool> = (0..course.levels.len())
+            .map(|l| now.is_some_and(|now| self.goes_first(course, now, l)))
+            .collect();
         // Stable, so equal items keep the order in which they were added.
         list.sort_by_key(|i| {
             let word = i.kind == "vocab";
             match course.level_of_item(i) {
                 _ if i.kind == "component" => (0, false, 0, false),
-                Some(l) if l < now => (1, word, l, false),
+                Some(l) if first[l] => (1, word, l, false),
                 Some(l) => (2, false, l, word),
                 None => (3, false, 0, false),
             }
         });
     }
 
-    /// The first level that isn't passed yet.
+    /// The level the user switched to until it is passed, else the first that
+    /// isn't passed yet.
     pub fn current(&self, course: &Course) -> Option<Status> {
-        (0..course.levels.len())
+        let chosen = self.chosen.filter(|l| *l < course.levels.len());
+        chosen
+            .into_iter()
+            .chain(0..course.levels.len())
             .map(|i| self.status(course, i))
             .find(|s| !s.passed)
     }
@@ -761,6 +779,15 @@ fn opened(conn: &Connection) -> Result<Vec<usize>> {
     Ok(db::get_meta(conn, "open_levels")?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default())
+}
+
+/// The number of the level the user switched to.
+const CHOSEN: &str = "study_level";
+
+/// Make a level the constellation of now, and open it if it isn't yet.
+pub fn switch(conn: &mut Connection, course: &Course, index: usize, now: i64) -> Result<()> {
+    open(conn, course, index, now)?;
+    db::set_meta(conn, CHOSEN, &(index + 1).to_string())
 }
 
 /// Put a level's kanji into lessons, plus the words that are ready.
@@ -864,6 +891,19 @@ mod tests {
             "vocab 木の家",
         ];
         assert_eq!(order, wish);
+
+        // After a switch its level goes first, and the unfinished one waits.
+        db::set_meta(&conn, CHOSEN, "3").unwrap();
+        let switched = Progress::load(&conn).unwrap();
+        assert_eq!(switched.current(&course).unwrap().level, 3);
+        assert_eq!(switched.wanted(&course), ["百", "家"]);
+        switched.sort_lessons(&course, &mut list);
+        assert_eq!(list[1].characters, "家");
+        assert_eq!(list.last().unwrap().characters, "林");
+        // A passed level gives way to the first unfinished one.
+        db::set_meta(&conn, CHOSEN, "1").unwrap();
+        let passed = Progress::load(&conn).unwrap();
+        assert_eq!(passed.current(&course).unwrap().level, 2);
 
         // 木 comes before shakier items, and is due whatever the cap says.
         let first = progress.wanted(&course);

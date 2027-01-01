@@ -863,6 +863,7 @@
               h('h1', null, status ? [status.name, ' ', h('span', { lang: 'ja' }, status.name_ja)] : 'Every constellation is complete'),
               status && status.theme ? h('p', { class: 'theme' }, status.theme) : null,
               status ? h('p', { class: 'muted' }, `${missing} more glowing kanji to complete it${path ? `: ${path}` : ''}`) : null,
+              status ? h('a', { class: 'small', href: '#/levels' }, 'Switch constellation') : null,
             ),
             level ? sky(level) : null,
             h(
@@ -1024,7 +1025,7 @@
         v.root.append(
           h('div', { class: 'sky-tabs', role: 'group', 'aria-label': 'JLPT level' }, tabs),
           body,
-          h('p', { class: 'muted small' }, 'A constellation is complete when 90% of its kanji glow. Open any level you like. JLPT groups are estimates, because no official list exists.'),
+          h('p', { class: 'muted small' }, 'A constellation is complete when 90% of its kanji glow. To switch, open any constellation and choose "Study this one now". JLPT groups are estimates, because no official list exists.'),
         );
       },
     );
@@ -1052,7 +1053,7 @@
         const missing = s.total - s.started;
         let action = null;
         if (!s.open) {
-          action = h('button', { type: 'button', class: 'primary wide' }, missing ? `Open level: add ${missing} kanji to lessons` : 'Open level: add its words');
+          action = h('button', { type: 'button', class: 'wide' }, missing ? `Open level: add ${missing} kanji to lessons` : 'Open level: add its words');
           action.addEventListener('click', async () => {
             action.disabled = true;
             status.textContent = 'Opening…';
@@ -1062,6 +1063,21 @@
             } catch (error) {
               status.textContent = error.message;
               action.disabled = false;
+            }
+          });
+        }
+        let choose = null;
+        if (d.current) choose = h('p', { class: 'muted' }, 'You are studying this constellation now.');
+        else if (!s.passed) {
+          choose = h('button', { type: 'button', class: 'primary wide' }, 'Study this one now');
+          choose.addEventListener('click', async () => {
+            choose.disabled = true;
+            try {
+              await api('POST', `/api/levels/${s.level}/switch`, {});
+              if (v.alive) levelScreen(v, number, `${s.name} comes first in lessons and reviews until it is complete.`);
+            } catch (error) {
+              status.textContent = error.message;
+              choose.disabled = false;
             }
           });
         }
@@ -1085,6 +1101,7 @@
               meter(s.passed ? 'Complete' : 'Glowing kanji', s.known, s.needed, s.passed ? `${s.known} of ${s.total} glowing` : `${s.known} of ${s.needed} to complete it`),
             ),
           ),
+          choose || '',
           action || '',
           status,
           h('ul', { class: 'legend' }, STAGE_NAMES.map((n) => h('li', null, star(n), capital(n)))),

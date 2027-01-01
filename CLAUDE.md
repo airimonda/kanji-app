@@ -128,6 +128,7 @@ Don't commit these files. Add them to `.gitignore`.
 - One constellation after another (owner's wish, 2026-12-31): lessons and reviews put the kanji of the first
   level that isn't passed first, with any left dark in earlier levels (`wanted`, `sort_lessons` in
   `src/course.rs`). Those reviews come even after the daily cap. Words of these levels follow, then the next level.
+  "Study this one now" on a level (`course::switch`, meta `study_level`, synced) makes it the one of now until it is passed.
 - Lessons start with a picker (`lessonPicker`, `/api/lessons/waiting`): the next batch is picked already, other
   constellations are folded, and "All" or "Kanji" picks a whole one. The daily lesson limit is only a goal
   there: the owner wants to learn more on good days (2026-12-31). Picked lessons come in rounds of `lesson_batch`.

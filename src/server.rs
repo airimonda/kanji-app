@@ -184,6 +184,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/levels", get(levels))
         .route("/api/levels/{level}", get(level_detail))
         .route("/api/levels/{level}/open", post(open_level))
+        .route("/api/levels/{level}/switch", post(switch_level))
         .route("/api/progress", get(progress))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route(
@@ -734,7 +735,7 @@ async fn finish_lessons(State(app): Shared, Json(b): Json<Ids>) -> Api {
 
 // ---------------------------------------------------------------- levels and progress
 
-/// The first level not passed yet, or null once every level is passed.
+/// The level of now (see `Progress::current`), or null once every level is passed.
 fn level_json(course: &Course, progress: &Progress) -> Value {
     let Some(status) = progress.current(course) else {
         return Value::Null;
@@ -819,6 +820,7 @@ async fn level_detail(State(app): Shared, Path(level): Path<usize>) -> Api {
     Ok(Json(json!({
         "status": progress.status(course, index), "tier": tier.name, "difficulty": tier.difficulty,
         "of": course.levels.len(), "kanji": kanji, "words": words,
+        "current": progress.current(course).is_some_and(|s| s.level == level),
         "place": group.iter().position(|i| *i == index).map(|i| i + 1),
         "group": {
             "levels": group.len(),
@@ -833,6 +835,13 @@ async fn open_level(State(app): Shared, Path(level): Path<usize>) -> Api {
     let course = app.course(&conn)?;
     let (kanji, words) = course::open(&mut conn, course, level.wrapping_sub(1), db::now())?;
     Ok(Json(json!({ "kanji": kanji, "words": words })))
+}
+
+async fn switch_level(State(app): Shared, Path(level): Path<usize>) -> Api {
+    let mut conn = app.db();
+    let course = app.course(&conn)?;
+    course::switch(&mut conn, course, level.wrapping_sub(1), db::now())?;
+    Ok(Json(json!({ "level": level })))
 }
 
 async fn progress(State(app): Shared) -> Api {

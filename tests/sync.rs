@@ -153,6 +153,7 @@ fn settings_levels_and_texts_travel_but_keys_do_not() {
     db::set_meta(&p.phone, "open_levels", "[2]").unwrap();
     db::set_meta(&p.mac, "lan_key", "secret").unwrap();
     db::set_meta(&p.phone, "daily_goal", "300").unwrap();
+    db::set_meta(&p.phone, "study_level", "5").unwrap();
     let text = "INSERT OR REPLACE INTO study_text VALUES ('kanji', '一', '', ?1, 'a', 'b')";
     p.mac.execute(text, ["old"]).unwrap();
     p.sync();
@@ -163,6 +164,7 @@ fn settings_levels_and_texts_travel_but_keys_do_not() {
         let meta = |k| db::get_meta(c, k).unwrap();
         assert_eq!(meta("open_levels").as_deref(), Some("[1,2,3]"));
         assert_eq!(meta("daily_goal").as_deref(), Some("300"));
+        assert_eq!(meta("study_level").as_deref(), Some("5"));
         let sql = "SELECT mnemonic FROM study_text";
         let m: String = c.query_row(sql, [], |r| r.get(0)).unwrap();
         assert_eq!(m, "new");

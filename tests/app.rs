@@ -520,6 +520,14 @@ async fn passing_a_level_unlocks_its_words() {
         StatusCode::BAD_REQUEST
     );
 
+    let switch = |n| format!("/api/levels/{n}/switch");
+    let (code, _) = call(&app, "POST", &switch(1), json!({})).await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _) = call(&app, "POST", &switch(9), json!({})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let (_, l) = call(&app, "GET", "/api/levels/1", Value::Null).await;
+    assert_eq!(l["current"], json!(true));
+
     let other = db::open(&t.0.join("t.db")).unwrap();
     other
         .execute(
