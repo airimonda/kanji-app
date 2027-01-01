@@ -50,7 +50,7 @@ meaning: the main English meaning, 1 to 3 words, exactly as it appears in the st
 parts (kanji): "pieces" lists the shapes in it, each with its fixed names. Pick two to four of them that you can really see side by side, on top of or inside each other, and that together make up the whole kanji. Prefer big pieces with a clear meaning (時: 日 sun + 寺 temple, not 日 + 土 + 寸). Give them in writing order. A single stroke, dot or katakana is a part only if there is nothing better. Together they must have about as many strokes as the kanji. Pieces overlap, so leave out those that repeat another (新: 立 stand + 木 tree + 斤 axe, not 辛 as well): "en" is one of the listed names, exactly, "kana" is the shape. If "pieces" is empty, or no honest choice exists, parts is [].
 
 There are two kinds of hook for a word.
-1. parts: for every word of two or more kanji, because the learner remembers best when the kanji themselves turn into the meaning. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. If the kanji explain the word only loosely, find the scene in which they do. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "You made this bowl with your own hands, so it is proudly homemade."
+1. parts: for every word of two or more kanji, or of a kanji with a number or a katakana word (１０万: ten じゅう + ten thousand まん; アメリカ人: America あめりか + person じん), because the learner remembers best when the kanji themselves turn into the meaning. Give the pieces in order: "en" is the plain meaning of the piece, 1 to 3 words, "kana" how the piece is read in this word. All kana together must be exactly the reading. 週末: [{"en": "week", "kana": "しゅう"}, {"en": "end", "kana": "まつ"}]. A kanji keeps its okurigana: 手作り: hand て, make づくり. Then leave sound, reading and looks empty. If the kanji explain the word only loosely, find the scene in which they do. The story links the pieces to the meaning in one vivid everyday scene and has no sound words in it. Example for 手作り: "You made this bowl with your own hands, so it is proudly homemade."
    For these stories, clear beats funny. At most 18 words. Use the words of every "en" and the meaning, and make them the only things worth remembering: the pieces must CAUSE or EXPLAIN the meaning. No other striking object, person, animal or punchline, because the learner then remembers that instead. Bad, 言い方 (say + way = wording): "The way you say 'nice haircut' sounds so wrong that your wording gets you chased with scissors." Haircut and scissors have nothing to do with it. Good: "The way you say sorry matters, so choose your wording with care."
    Only if the reading can't be divided over the kanji (大人 おとな, 今日 きょう): "kana" is the kanji itself, [{"en": "big", "kana": "大"}, {"en": "person", "kana": "人"}]; looks is ONE sentence of 6 to 20 words in which these pieces turn into the meaning, with the words of every "en" and the meaning in it; and sound, reading and story are the sound hook of 2.
 2. sound: for kanji cards and for words with one kanji or none. Then parts is [] for a word.
@@ -478,10 +478,10 @@ pub fn brief(conn: &Connection, item: &Item, fresh: bool) -> Result<Brief> {
     })
 }
 
-/// A word of several kanji whose mnemonic doesn't start from them.
+/// A word of several pieces whose mnemonic doesn't start from them.
 fn unbuilt(kind: &str, characters: &str, mnemonic: &str) -> bool {
     kind == "vocab"
-        && items::kanji_in(characters).len() > 1
+        && items::compound(characters)
         && !mnemonic.lines().next().unwrap_or("").contains(" + ")
 }
 
@@ -683,10 +683,10 @@ fn check_mnemonic(b: &Brief, d: &Draft) -> Result<()> {
             count(&d.looks)
         );
     }
-    let several = b.kind == "vocab" && items::kanji_in(&b.characters).len() > 1;
+    let several = b.kind == "vocab" && items::compound(&b.characters);
     ensure!(
         !several || !d.parts.is_empty(),
-        "a word of several kanji needs parts"
+        "a word of several pieces needs parts"
     );
     if component || d.parts.is_empty() || divided(b, d) {
         // Nothing to compare the shapes with.

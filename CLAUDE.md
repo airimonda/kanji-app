@@ -170,6 +170,8 @@ Don't commit these files. Add them to `.gitignore`.
 - `kanji write --improve` rates every mnemonic (sound and link, 1 to 5) and rewrites those below 4.
   `--kind compound` does only words built from their kanji. Their stories hold nothing striking except the
   pieces and the meaning: the owner was confused by scissors in a story for 言い方 (`focus` in `JUDGE`).
+- A word with a number or katakana beside its kanji (１０万, アメリカ人) is a compound (`items::compound`): it is
+  built from its pieces and never shows the scene of its one kanji, which means something else.
 - Example sentences keep to the JLPT level of their card (`course::jlpt`, by its hardest kanji): the prompt
   gives the grammar, code refuses kanji more than one level harder (`check_level`), and `kanji write --level` has existing ones
   rated and replaced. `leveled` remembers those found fine.

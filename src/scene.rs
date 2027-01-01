@@ -371,6 +371,9 @@ pub fn for_item(conn: &Connection, item: &Item, kanji_text: Option<&str>) -> Res
             None => Ok(None),
         };
     }
+    if items::compound(&item.characters) {
+        return Ok(None);
+    }
     match (items::kanji_in(&item.characters).as_slice(), kanji_text) {
         ([k], Some(text)) => of(conn, k, text),
         _ => Ok(None),

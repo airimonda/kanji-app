@@ -2,7 +2,9 @@
 
 use crate::components;
 use crate::dict::{self, Entry};
-use crate::kana::{align_ruby, has_kanji, is_all_kana, is_kanji, norm_reading, RubyPart};
+use crate::kana::{
+    align_ruby, has_kanji, is_all_kana, is_kanji, is_katakana, norm_reading, RubyPart,
+};
 use crate::{course, idiom, koohii, llm, scene, srs};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -186,10 +188,12 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         }
     }
     let kanji_mnemonic = match (item.kind.as_str(), kanji.as_slice()) {
-        ("vocab", [k]) => match find(conn, "kanji", &k.characters, "")? {
-            Some(k) => llm::text(conn, &k)?.map(|t| t.mnemonic),
-            None => None,
-        },
+        ("vocab", [k]) if !compound(&item.characters) => {
+            match find(conn, "kanji", &k.characters, "")? {
+                Some(k) => llm::text(conn, &k)?.map(|t| t.mnemonic),
+                None => None,
+            }
+        }
         _ => None,
     };
     let koohii = if item.kind == "kanji" {
@@ -220,6 +224,17 @@ pub fn view(conn: &Connection, item: Item) -> Result<ItemView> {
         jlpt: course::JLPT[course::jlpt(&item.characters)],
         item,
     })
+}
+
+/// A word of more than one piece: several kanji, or a kanji with a number or a
+/// katakana word (１０万, アメリカ人). The picture of its one kanji is not its own.
+pub fn compound(word: &str) -> bool {
+    let kanji = kanji_in(word).len();
+    kanji > 1
+        || kanji == 1
+            && word
+                .chars()
+                .any(|c| c.is_numeric() && !is_kanji(c) || is_katakana(c) && c != 'ヶ')
 }
 
 /// The distinct kanji of a word, in order. 々 and friends are left out.
@@ -742,4 +757,19 @@ pub fn edit(conn: &Connection, id: i64, e: Edit) -> Result<Option<Item>> {
 
 pub fn delete(conn: &Connection, id: i64) -> Result<bool> {
     Ok(conn.execute("DELETE FROM item WHERE id = ?1", [id])? > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_katakana_are_pieces() {
+        for word in ["１０万", "10万", "十万", "アメリカ人", "９月"] {
+            assert!(compound(word), "{word}");
+        }
+        for word in ["万", "〜円", "食べる", "テレビ", "一つ"] {
+            assert!(!compound(word), "{word}");
+        }
+    }
 }
