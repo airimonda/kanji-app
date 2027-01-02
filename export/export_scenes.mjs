@@ -49,9 +49,15 @@ function draw({ text, meaning, single, parts, scene: s }) {
   const size = Math.min(41, 160 / [...text].length);
   const wide = size * [...text].length + 15;
   const own = parts.map((p) => (!Art.art(p.shape, p.name) && p.shape !== text && all.get(p.shape)) || null);
-  const art = parts.map((p, i) => Art.art(p.shape, p.name) || (own[i] ? card(own[i]) : ''));
-  const skip = art.some(Boolean) ? 0 : 1 - (n - 1) * step;
-  const at = (x) => `${+(x - skip).toFixed(3)}s`;
+  const plain = (shape) => `<text x="50" y="${50 + 29 / Math.sqrt([...shape].length)}" font-size="${80 / [...shape].length}" text-anchor="middle" fill="#c9b8ff">${esc(shape)}</text>`;
+  const art = parts.map((p, i) => Art.art(p.shape, p.name) || (own[i] ? card(own[i]) : p.shape === text ? '' : plain(p.shape)));
+  const at = (x) => `${+(x - (art.some(Boolean) ? 0 : 1)).toFixed(3)}s`;
+  const label = (name) => {
+    const cut = name.indexOf(' ', name.length / 2 - 2);
+    const lines = name.length * 6 > width && cut > 0 ? [name.slice(0, cut), name.slice(cut + 1)] : [name];
+    const size = Math.min(11, (width - 4) / (0.58 * Math.max(...lines.map((x) => x.length))));
+    return lines.map((x, i) => `<text y="${163 + i * 12}" font-size="${size.toFixed(2)}" text-anchor="middle" fill="#fff3d2">${esc(x)}</text>`).join('');
+  };
   const glyph = (size, shape, x = 0) => `<text x="${x}" y="${31 + size * 0.36}" font-size="${size}" text-anchor="middle" fill="#1c1a47">${esc(shape)}</text>`;
   const g = (name, inner, style = '') => `<g class="${name}"${style && ` style="${style}"`}>${inner}</g>`;
   const down = (inner) => `<g transform="translate(0 62)">${inner}</g>`;
@@ -62,7 +68,8 @@ function draw({ text, meaning, single, parts, scene: s }) {
     return g('move', g('pop', `<g transform="translate(-50 -50)">${art[i]}</g>`, `--d:${i * step}s`), `--x0:${width * (i + 0.5)}px;--s0:${from};--x1:${p.x}px;--y1:${p.y + 62}px;--s1:${to / 100};--a1:${p.turn || 0}deg`);
   });
   const tiles = parts.map((p, i) => g('tile', g('pop', `<rect x="${-tile / 2}" y="${31 - tile / 2}" width="${tile}" height="${tile}" rx="${tile / 6}" fill="#fff3d2"/>${glyph(Math.min(tile * 0.72, (tile * 0.9) / [...p.shape].length), p.shape)}`, `--d:${i * step}s`), `--x0:${width * (i + 0.5)}px`));
-  const said = single ? '' : parts.map((p) => `${p.name} ${p.shape}`).join(' + ') + ' = ';
+  const names = n > 1 ? parts.map((p, i) => g('name', g('pop', label(p.name), `--d:${i * step}s`), `--x0:${width * (i + 0.5)}px`)) : [];
+  const said = single ? `${text} = ` : parts.map((p) => `${p.name} ${p.shape}`).join(' + ') + ' = ';
   const long = [...(said + meaning)].reduce((a, c) => a + (c > '\u2e80' ? 1 : 0.56), 0);
   const line = `<text x="100" y="199" font-size="${Math.min(11, 190 / long).toFixed(2)}" text-anchor="middle" fill="#fff3d2">${esc(said)}<tspan class="mean" fill="#ffd566" font-weight="700">${esc(meaning)}</tspan></text>`;
   const css = `text{font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif;font-weight:600}
@@ -73,11 +80,13 @@ function draw({ text, meaning, single, parts, scene: s }) {
 .late{animation:fade .25s ${at(1.6)} backwards}
 .last{transform-origin:100px 122px;animation:pop .35s ${at(1.95)} cubic-bezier(.3,1.5,.6,1) backwards}
 .mean{animation:fade .2s ${at(2.2)} backwards}
+.name{opacity:0;transform:translate(var(--x0),0);animation:name .15s ${at(1.35)} both}
+@keyframes name{from{opacity:1}to{opacity:0}}
 @keyframes pop{from{opacity:0;transform:scale(.2)}}
 @keyframes fade{from{opacity:0}}
 @keyframes move{from{transform:translate(var(--x0),122px) rotate(0deg) scale(var(--s0))}}
 @keyframes tile{from{opacity:1;transform:translate(var(--x0),0)}99%{opacity:1}to{opacity:0;transform:translate(100px,0)}}`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 208"><title>${esc(`${text}: ${meaning}`)}</title><style>${css}</style><rect width="200" height="208" rx="10" fill="#2a2259"/>${g('late', down(s.back || ''))}${moved.join('')}${g('last', down((s.more || []).map((p) => place(p)).join('') + (s.front || '')))}${tiles.join('')}${g('whole', `<rect x="${100 - wide / 2}" y="3" width="${wide}" height="56" rx="9" fill="#fff3d2"/>${glyph(size, text, 100)}`)}${line}</svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 208"><title>${esc(`${text}: ${meaning}`)}</title><style>${css}</style><rect width="200" height="208" rx="10" fill="#2a2259"/>${g('late', down(s.back || ''))}${moved.join('')}${g('last', down((s.more || []).map((p) => place(p)).join('') + (s.front || '')))}${tiles.join('')}${names.join('')}${g('whole', `<rect x="${100 - wide / 2}" y="3" width="${wide}" height="56" rx="9" fill="#fff3d2"/>${glyph(size, text, 100)}`)}${line}</svg>\n`;
 }
 
 fs.mkdirSync(`${out}/svg`, { recursive: true });

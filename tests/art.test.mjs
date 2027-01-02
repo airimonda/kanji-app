@@ -13,6 +13,13 @@ test('every drawing is made of closed plain shapes', () => {
   }
 });
 
+test('a shape with another name shows another picture', () => {
+  for (const [shape, name] of [['乙', 'the latter'], ['ヨ', 'snout'], ['阝', 'village'], ['尸', 'remains'], ['艮', 'stopping'], ['爿', 'left-side kata']]) {
+    assert.ok(art(shape, name), name);
+    assert.notEqual(art(shape, name), art(shape), name);
+  }
+});
+
 test('variants use the drawing of the same part, others have none', () => {
   assert.equal(art('灬'), art('火'));
   assert.equal(art('Q'), '');

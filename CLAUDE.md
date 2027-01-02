@@ -180,6 +180,10 @@ Don't commit these files. Add them to `.gitignore`.
 - `export/export_scenes.mjs` writes all scenes as animated SVGs, for the public dataset airimonda/kanjisky-animations.
 - No scene starts blank: a piece without a drawing in `static/art.js` shows its own scene as a little card (`cards`
   in `scene::of`). Judge new scenes strictly: whole people, no loose hands or heads, a few large things that touch.
+  With neither, the piece itself is shown as text. After writing many kanji, look for such pieces and draw them.
+- Each piece has its name under its picture. A name can choose another picture for the same shape (`OPEN` and
+  `NAMED` in `static/art.js`: 阝 is a hill or a village), so picture and name agree. Pieces of words in kana are in
+  there too, with their kana as the key.
 - Example sentences keep to the JLPT level of their card (`course::jlpt`, by its hardest kanji): the prompt
   gives the grammar, code refuses kanji more than one level harder (`check_level`), and `kanji write --level` has existing ones
   rated and replaced. `leveled` remembers those found fine.

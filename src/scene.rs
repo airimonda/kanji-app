@@ -89,7 +89,7 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a fixed pattern")
 }
 
-static KEY: LazyLock<Regex> = LazyLock::new(|| regex(r"'?([^\x00-\x7f])'?: "));
+static KEY: LazyLock<Regex> = LazyLock::new(|| regex(r"[\s{']([^\x00-\x7f]+)'?: "));
 static TAG: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r#"^<(?:/(g|path|circle|ellipse|rect|line|polygon)|(g|path|circle|ellipse|rect|line|polygon)((?: (?:d|cx|cy|r|x|y|x1|y1|x2|y2|width|height|rx|ry|points|fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|opacity|transform)="[A-Za-z0-9#., ()-]*")*) ?(/?))>"#,
@@ -568,6 +568,7 @@ mod tests {
     fn a_piece_without_a_drawing_brings_its_own_scene() {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         assert!(!DRAWN.contains("休") && DRAWN.contains("日"));
+        assert!(DRAWN.contains("爿") && DRAWN.contains("アメリカ") && !DRAWN.contains("カ"));
         let data =
             r#"{"put":[{"x":60,"y":60,"size":50},{"x":90,"y":60,"size":50}],"back":"","front":""}"#;
         conn.execute(

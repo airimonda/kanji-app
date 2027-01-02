@@ -481,7 +481,16 @@
     // A piece without a drawing shows its own scene as a little card.
     const card = (own) => `<rect x="2" y="17" width="96" height="66" rx="8" fill="#1c1a47"/><g transform="translate(6 23.6) scale(.44)">${own.back}${own.put.map((p, i) => place(p, Art.art(own.parts[i][1], own.parts[i][0]))).join('')}${(own.more || []).map((p) => place(p)).join('')}${own.front}</g>`;
     const cards = (drawn && drawn.cards) || {};
-    const art = parts.map((p) => Art.art(p.shape, p.name) || (cards[p.shape] ? card(cards[p.shape]) : ''));
+    // Without that either, the piece itself stands there, so no spot is empty.
+    const plain = (shape) => `<text x="50" y="${50 + 29 / Math.sqrt([...shape].length)}" font-size="${80 / [...shape].length}" text-anchor="middle" fill="#c9b8ff">${shape}</text>`;
+    const art = parts.map((p) => Art.art(p.shape, p.name) || (cards[p.shape] ? card(cards[p.shape]) : p.shape === kanji ? '' : plain(p.shape)));
+    // The name of a piece, under its picture; a long one on two lines.
+    const label = (name) => {
+      const at = name.indexOf(' ', name.length / 2 - 2);
+      const lines = name.length * 6 > width && at > 0 ? [name.slice(0, at), name.slice(at + 1)] : [name];
+      const size = Math.min(11, (width - 4) / (0.58 * Math.max(...lines.map((x) => x.length))));
+      return lines.map((x, i) => `<text y="${163 + i * 12}" font-size="${size}" text-anchor="middle" fill="#fff3d2">${x}</text>`).join('');
+    };
     const put = drawn ? drawn.put.map((p, i) => (cards[parts[i].shape] ? { ...p, size: 0 } : p)) : parts.map((_, i) => ({ x: 100 + (i - (n - 1) / 2) * Math.min(46, 170 / n), y: 60, size: Math.min(64, 190 / n), turn: 0 }));
     const move = (p, i, art) => {
       const from = Math.min(cards[parts[i].shape] ? 94 : 56, width - 6);
@@ -496,16 +505,18 @@
       ...parts.map((p, i) => move(put[i], i, art[i])),
       g('sc-late sc-last', drawn ? [g('sc-down', (drawn.more || []).map((p) => place(p)).join('') + drawn.front)] : []),
       ...parts.map((p, i) => g('sc-tile', [g('sc-pop', `<rect x="${-tile / 2}" y="${31 - tile / 2}" width="${tile}" height="${tile}" rx="${tile / 6}" fill="#fff3d2"/>${text(0, Math.min(tile * 0.72, (tile * 0.9) / [...p.shape].length), p.shape)}`, { d: `${i * step}s` })], { x0: `${width * (i + 0.5)}px` })),
+      ...(n > 1 ? parts.map((p, i) => g('sc-name', [g('sc-pop', label(p.name), { d: `${i * step}s` })], { x0: `${width * (i + 0.5)}px` })) : []),
       g('sc-whole', `<rect x="${100 - wide / 2}" y="3" width="${wide}" height="56" rx="9" fill="#fff3d2"/>${text(100, size, kanji)}`),
     );
-    const words = n > 1 || parts[0].shape !== kanji ? parts.map((p, i) => {
-      const el = h('span', { class: 'sc-word' }, i ? h('span', { class: 'plus' }, ' + ') : null, `${p.name} `, h('span', { class: 'muted', lang: 'ja' }, p.shape));
+    const words = parts.map((p, i) => {
+      const same = p.shape === kanji;
+      const el = h('span', { class: 'sc-word' }, i ? h('span', { class: 'plus' }, ' + ') : null, same ? '' : `${p.name}\u00a0`, h('span', { class: 'muted', lang: 'ja' }, p.shape));
       el.style.setProperty('--d', `${i * step}s`);
       return el;
-    }) : [];
-    const button = h('button', { type: 'button', class: 'scene', title: 'Play again' }, stage, h('span', { class: 'sc-line' }, words, h('span', { class: 'sc-word sc-mean' }, words.length ? ' = ' : '', h('strong', null, meaning))));
-    // With no drawing to put together, the scene comes as soon as the pieces are read.
-    if (!art.some(Boolean)) button.style.setProperty('--skip', `${1 - (n - 1) * step}s`);
+    });
+    const button = h('button', { type: 'button', class: 'scene', title: 'Play again' }, stage, h('span', { class: 'sc-line' }, words, h('span', { class: 'sc-word sc-mean' }, ' = ', h('strong', null, meaning))));
+    // A kanji that is one picture has no pieces to show first.
+    if (!art.some(Boolean)) button.style.setProperty('--skip', '1s');
     button.addEventListener('click', () => {
       button.classList.remove('play');
       void button.offsetWidth; // starts the animation over
